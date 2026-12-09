@@ -851,6 +851,11 @@ Content-Type: application/json
 | `upload-attachment` | `{dataUrl, name?}` | `{id, ref, mime, size, name?}` | **v0.2.0**：粘贴图片上传。`dataUrl` = `data:image/<png\|jpeg\|webp\|gif>;base64,…`（解码后 ≤5 MB）；返回随机 id 与短引用 `attachment://<uuid>`（note 只存这个引用，§2.1） |
 | `attachment` | `{id}` | `{id, mime, size, dataUrl}` | **v0.2.0**：按随机 UUID 读取本插件附件，返回可直接给 `<img src>` 的 data URL；错误分支见 §3.3 |
 | `install-preset` | `{}` | `PresetStatus + {action:'none'}` | **兼容端点**：0.2.2 起模式随 bundle patch 声明，这里只强制刷新 registry 状态 |
+| `dispatch-worker` | `{title, prompt, cwd, note?, isolateWorktree?, autoMerge?, parentTaskId?, dependsOn?}` | `{task, taskId, workerSessionId, worktreePath, worktreeBranch, autoMerge}` | **v0.6.0（直连 Worker，绕过 DSH 组长）**：建 `doing` 自动卡（`autoDispatch='direct-worker'`），按需创建隔离 Git Worktree 并软链 `node_modules`/`.venv`，直接用 `sessionController.create({cwd, agentPreset:'taskboard-worker'})` 启动纯执行 Worker；Worker 结束由 `session/event` + `agent/status` 自动收敛写回 `result`、默认自动三路合入（`autoMerge !== false`）并置 `done` |
+| `followup-worker` | `{id, message}` | `{task, taskId, workerSessionId}` | **v0.6.0**：往已有直连任务关联的 `workerSessionId` 追发返工或补充指令（复用原对话上下文与原 Worktree），任务置回 `doing` + `workerRunState='running'` |
+| `wait-tasks` | `{ids, mode?, timeoutMs?}` | `{done, timedOut, mode, tasks}` | **v0.6.0**：服务端事件驱动长等待（`mode='all'|'any'`，默认 `'all'`；`timeoutMs` 范围 `1000..600000`，默认 `300000`），避免外部大脑反复空轮询 |
+| `merge-worktree` | `{id, cleanup?, discardOnly?}` | `MergeWorktreeResult` | **v0.6.0**：经 RPC 显式调用 `mergeAndCleanupTaskWorktree` 做逐文件三路合入或丢弃清理 |
+| `mcp` | Streamable HTTP JSON-RPC 2.0（非标准 RPC 信封） | JSON-RPC 2.0 响应 | **v0.6.0**：内置 MCP Server 端点（`POST /taskboard/mcp`，仅限 loopback），暴露 `dispatch_worker` / `wait_tasks` / `get_task` / `list_tasks` / `followup_worker` / `merge_worktree` 6 个工具；同时附带零依赖 stdio 桥接脚本 `bin/mcp-stdio.mjs` |
 
 ### 3.1.1 主会话 / 工作区组长端点（v0.2.0）
 
@@ -2741,3 +2746,15 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   冲突后模拟组长处理冲突文件 → 重跑 `merged:true` / `cleaned:true` 并回收工作树）；
   `node --test` **351 pass / 0 fail**（v0.5.11 基线 349 → 351）。
   `package.json` 0.5.11 → 0.5.12（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.6.0（直连 Worker 执行模式 + 内置 MCP Server `/taskboard/mcp` + 零依赖 stdio 桥接脚本 `bin/mcp-stdio.mjs`）：
+  ① **直连 Worker 引擎（绕过 DSH 组长，消灭双大脑，供 Claude Code / 反重力直接当执行手脚）**：
+    - `autoDispatch` 扩展支持 `'direct-worker'`（`DIRECT_WORKER_AUTO_MARK`），新增任务字段 `autoMerge`（默认 `true`）；
+    - 新增 `dispatchDirectWorkerTask` / `followupDirectWorkerTask` / `settleDirectWorker` / `waitDirectTasks` / `registerDirectWorkerHooks`：
+      建卡后按需自动挂载 Git Worktree 与依赖 Junction 软链，直接通过 `sessionController.create({cwd: worktreePath || cwd, agentPreset:'taskboard-worker'})` 启动纯执行者会话（无 `subagent` 工具、零套娃风险）；
+      监听全局 `session/event`（抓取最后一条非空 `assistant/message` 与 `turn/end`）+ `agent/status`（`idle`）+ `agent/error` + `agent/disposed`（辅以 `whenIdle()` 兜底），Worker 结束自动写回 `result`、按 `autoMerge`（默认 `true`）执行逐文件三方合入并清理 Worktree，再置 `done`（若遇真实冲突则无冲突文件先合入、冲突文件保持原样并保留 Worktree、卡停在 `doing` + 写 `lastError`）；
+    - `selectReceiptTasks` 自动排除 `direct-worker` 卡（不打扰 DSH 主会话），`reconcileOrphanedDoingTasks` 对失联 `direct-worker` 卡标 `failed` 而不回退 `todo`（绝不让 DSH 组长抢单）。
+  ② **内置 Streamable HTTP MCP Server（`POST /taskboard/mcp`）+ stdio 桥接（`bin/mcp-stdio.mjs`）**：
+    - 在现有 `/taskboard` loopback HTTP 路由内直接提供零依赖 MCP JSON-RPC 2.0 端点（支持 `initialize` / `notifications/*` / `ping` / `tools/list` / `tools/call`），暴露 `dispatch_worker`、`wait_tasks`、`get_task`、`list_tasks`、`followup_worker`、`merge_worktree` 6 个工具；
+    - 同步开放 `dispatch-worker`、`followup-worker`、`wait-tasks`、`merge-worktree` 四个标准 RPC 端点，并在 `package.json` 暴露 `dsh-taskboard-mcp` CLI（`bin/mcp-stdio.mjs`）供只支持 stdio 的 MCP 客户端一键接入。
+  `package.json` 0.5.12 → 0.6.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。

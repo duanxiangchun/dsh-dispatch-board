@@ -1,0 +1,537 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import {
+  DIRECT_WORKER_AUTO_MARK,
+  MCP_TOOLS,
+  WORKER_PRESET_ID,
+  addTask,
+  clearGitRepoInfoCache,
+  commitBoard,
+  createEmptyBoard,
+  dispatchDirectWorkerTask,
+  followupDirectWorkerTask,
+  handleHttp,
+  handleMcpRpcMessage,
+  reconcileOrphanedDoingTasks,
+  registerDirectWorkerHooks,
+  selectReceiptTasks,
+  waitDirectTasks,
+} from '../lib/index.js'
+
+import { forwardJsonRpcLine, parseCliArgs, resolveMcpUrl } from '../bin/mcp-stdio.mjs'
+
+const MCP_STDIO_BIN = fileURLToPath(new URL('../bin/mcp-stdio.mjs', import.meta.url))
+
+function git(cwd, args) {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim()
+}
+
+function makeTempGitRepo(prefix = 'dsh-tb-mcp-') {
+  const root = mkdtempSync(join(tmpdir(), prefix))
+  const repoDir = join(root, 'repo')
+  const storageDir = join(root, 'storage')
+  mkdirSync(repoDir, { recursive: true })
+  mkdirSync(storageDir, { recursive: true })
+  mkdirSync(join(repoDir, 'node_modules', 'dummy-pkg'), { recursive: true })
+  writeFileSync(join(repoDir, 'node_modules', 'dummy-pkg', 'index.js'), 'export const ok = true\n', 'utf8')
+  writeFileSync(join(repoDir, '.gitignore'), 'node_modules/\n', 'utf8')
+  writeFileSync(join(repoDir, 'README.md'), '# demo\n', 'utf8')
+  writeFileSync(join(repoDir, 'shared.txt'), 'line1\nline2\nline3\n', 'utf8')
+  git(repoDir, ['init', '-b', 'main'])
+  git(repoDir, ['config', 'user.email', 'test@example.com'])
+  git(repoDir, ['config', 'user.name', 'Test User'])
+  git(repoDir, ['add', '.'])
+  git(repoDir, ['commit', '-m', 'init'])
+  clearGitRepoInfoCache()
+  return { root, repoDir, storageDir, boardFile: join(storageDir, 'board.json') }
+}
+
+function createMockRuntime(boardFile) {
+  const listeners = new Map()
+  const liveAgents = new Map()
+  const createdCalls = []
+  let seq = 0
+
+  const emit = (eventName, ...args) => {
+    const set = listeners.get(eventName)
+    if (!set) return
+    for (const fn of [...set]) fn(...args)
+  }
+
+  const agentsService = {
+    get: (id) => liveAgents.get(id),
+    roots: () => [...liveAgents.values()],
+  }
+
+  const sessionsService = {
+    flushed: [],
+    flush: async (session) => {
+      sessionsService.flushed.push(session && session.id)
+      return true
+    },
+  }
+
+  const sessionController = {
+    create: async (opts) => {
+      createdCalls.push(opts)
+      const sessionId = 'dw-sess-' + String(++seq)
+      const session = {
+        id: sessionId,
+        header: { id: sessionId, cwd: opts.cwd, agentPreset: opts.agentPreset, title: 'Worker ' + seq },
+        messages: [],
+      }
+      let resolveIdle = null
+      const agent = {
+        id: sessionId,
+        status: 'idle',
+        session,
+        receivedMessages: [],
+        followup(msg) {
+          this.receivedMessages.push(msg)
+          this.status = 'running'
+          this._idlePromise = new Promise((r) => {
+            resolveIdle = r
+          })
+          emit('agent/status', { agent: this, status: 'running' })
+        },
+        whenIdle() {
+          return this._idlePromise || Promise.resolve()
+        },
+        finishTurn(text, stopReason = 'completed') {
+          if (text) {
+            const msg = { role: 'assistant', content: [{ type: 'text', text }] }
+            session.messages.push(msg)
+            emit('session/event', session, { type: 'assistant/message', data: { message: msg } })
+          }
+          emit('session/event', session, { type: 'turn/end', data: { stopReason } })
+          this.status = 'idle'
+          emit('agent/status', { agent: this, status: 'idle' })
+          if (resolveIdle) {
+            const r = resolveIdle
+            resolveIdle = null
+            r()
+          }
+        },
+        failTurn(errorText) {
+          emit('agent/error', { agent: this, error: new Error(errorText) })
+          emit('session/event', session, { type: 'turn/end', data: { stopReason: 'error' } })
+          this.status = 'idle'
+          emit('agent/status', { agent: this, status: 'idle' })
+          if (resolveIdle) {
+            const r = resolveIdle
+            resolveIdle = null
+            r()
+          }
+        },
+      }
+      liveAgents.set(sessionId, agent)
+      return { sessionId }
+    },
+  }
+
+  const services = {
+    agents: agentsService,
+    sessions: sessionsService,
+    sessionController,
+  }
+
+  const ctx = {
+    get: (name) => services[name],
+    on(eventName, fn) {
+      if (!listeners.has(eventName)) listeners.set(eventName, new Set())
+      listeners.get(eventName).add(fn)
+      return () => listeners.get(eventName)?.delete(fn)
+    },
+  }
+
+  const state = createEmptyBoard()
+  commitBoard(state, boardFile)
+  const rt = {
+    ctx,
+    filePath: boardFile,
+    state,
+    warnings: [],
+    directWorkers: new Map(),
+    taskWaiters: new Set(),
+    poll: { running: false },
+  }
+  registerDirectWorkerHooks(ctx, rt)
+  return { rt, ctx, emit, liveAgents, createdCalls }
+}
+
+test('v0.6.0 直连 Worker 并行派发：跳过组长预设、各自独立 Git Worktree + node_modules 软链、完成后自动三方合入并清理', async () => {
+  const { root, repoDir, boardFile } = makeTempGitRepo('dsh-tb-mcp-par-')
+  try {
+    const { rt, liveAgents, createdCalls } = createMockRuntime(boardFile)
+
+    const r1 = await handleMcpRpcMessage(rt, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'dispatch_worker',
+        arguments: {
+          title: '实现模块 A',
+          prompt: '新增 src/a.js 并导出 a=1',
+          cwd: repoDir,
+        },
+      },
+    })
+    const r2 = await handleMcpRpcMessage(rt, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'dispatch_worker',
+        arguments: {
+          title: '实现模块 B',
+          prompt: '新增 src/b.js 并导出 b=2',
+          cwd: repoDir,
+        },
+      },
+    })
+
+    assert.equal(r1.result.isError, false)
+    assert.equal(r2.result.isError, false)
+    const d1 = r1.result.structuredContent
+    const d2 = r2.result.structuredContent
+
+    // 关键断言：直接使用 taskboard-worker 预设，绝不经过 taskboard-dispatch 组长大脑
+    assert.equal(createdCalls.length, 2)
+    assert.equal(createdCalls[0].agentPreset, WORKER_PRESET_ID)
+    assert.equal(createdCalls[1].agentPreset, WORKER_PRESET_ID)
+    assert.ok(d1.worktreePath && d2.worktreePath)
+    assert.notEqual(d1.worktreePath, d2.worktreePath)
+    assert.equal(createdCalls[0].cwd, d1.worktreePath)
+    assert.equal(createdCalls[1].cwd, d2.worktreePath)
+    assert.equal(d1.autoMerge, true)
+    assert.equal(d2.autoMerge, true)
+
+    // 确认依赖软链/Junction 可用
+    assert.equal(existsSync(join(d1.worktreePath, 'node_modules', 'dummy-pkg', 'index.js')), true)
+    assert.equal(existsSync(join(d2.worktreePath, 'node_modules', 'dummy-pkg', 'index.js')), true)
+
+    // 模拟两个并发 Worker 在各自隔离工作树里写文件
+    mkdirSync(join(d1.worktreePath, 'src'), { recursive: true })
+    writeFileSync(join(d1.worktreePath, 'src', 'a.js'), 'export const a = 1\n', 'utf8')
+    mkdirSync(join(d2.worktreePath, 'src'), { recursive: true })
+    writeFileSync(join(d2.worktreePath, 'src', 'b.js'), 'export const b = 2\n', 'utf8')
+
+    // 事件驱动 wait_tasks(mode=all) 在两个 Worker 结束时立即唤醒
+    const waitPromise = waitDirectTasks(rt, [d1.taskId, d2.taskId], { mode: 'all', timeoutMs: 5000 })
+    setTimeout(() => {
+      liveAgents.get(d1.workerSessionId).finishTurn('已完成模块 A，新增 src/a.js。')
+    }, 20)
+    setTimeout(() => {
+      liveAgents.get(d2.workerSessionId).finishTurn('已完成模块 B，新增 src/b.js。')
+    }, 40)
+
+    const waitRes = await waitPromise
+    assert.equal(waitRes.done, true)
+    assert.equal(waitRes.timedOut, false)
+    assert.equal(waitRes.tasks.length, 2)
+    for (const item of waitRes.tasks) {
+      assert.equal(item.status, 'done')
+      assert.equal(item.autoDispatch, DIRECT_WORKER_AUTO_MARK)
+      assert.equal(item.worktreePath, '')
+      assert.equal(item.lastError, '')
+    }
+
+    // 确认两个文件都已自动合入主工作区，且临时 Worktree 均已清理
+    assert.equal(readFileSync(join(repoDir, 'src', 'a.js'), 'utf8').replace(/\r\n/g, '\n'), 'export const a = 1\n')
+    assert.equal(readFileSync(join(repoDir, 'src', 'b.js'), 'utf8').replace(/\r\n/g, '\n'), 'export const b = 2\n')
+    assert.equal(existsSync(d1.worktreePath), false)
+    assert.equal(existsSync(d2.worktreePath), false)
+
+    // 确认直连任务不进入 DSH 聊天窗口完成回执队列（避免双大脑刷屏）
+    assert.deepEqual(selectReceiptTasks(rt.state), [])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.6.0 wait_tasks：支持 mode=any 立即唤醒与 timeoutMs 超时返回', async () => {
+  const { root, repoDir, boardFile } = makeTempGitRepo('dsh-tb-mcp-wait-')
+  try {
+    const { rt, liveAgents } = createMockRuntime(boardFile)
+    const d1 = await dispatchDirectWorkerTask(rt, { title: '慢任务', prompt: '执行 A', cwd: repoDir, isolateWorktree: false })
+    const d2 = await dispatchDirectWorkerTask(rt, { title: '快任务', prompt: '执行 B', cwd: repoDir, isolateWorktree: false })
+
+    const anyPromise = waitDirectTasks(rt, [d1.taskId, d2.taskId], { mode: 'any', timeoutMs: 5000 })
+    setTimeout(() => liveAgents.get(d2.workerSessionId).finishTurn('B 先做完了'), 20)
+    const anyRes = await anyPromise
+    assert.equal(anyRes.done, true)
+    assert.equal(anyRes.timedOut, false)
+    assert.equal(anyRes.tasks.find((t) => t.id === d2.taskId).status, 'done')
+    assert.equal(anyRes.tasks.find((t) => t.id === d1.taskId).status, 'doing')
+
+    const timeoutRes = await waitDirectTasks(rt, [d1.taskId], { mode: 'all', timeoutMs: 120 })
+    assert.equal(timeoutRes.done, false)
+    assert.equal(timeoutRes.timedOut, true)
+    assert.equal(timeoutRes.tasks[0].status, 'doing')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.6.0 autoMerge=false 保留 Worktree 待审，再显式调用 merge_worktree 合入并回收', async () => {
+  const { root, repoDir, boardFile } = makeTempGitRepo('dsh-tb-mcp-manual-')
+  try {
+    const { rt, liveAgents } = createMockRuntime(boardFile)
+    const d = await dispatchDirectWorkerTask(rt, {
+      title: '延迟合入任务',
+      prompt: '新增 manual.txt',
+      cwd: repoDir,
+      autoMerge: false,
+    })
+    assert.equal(d.autoMerge, false)
+    writeFileSync(join(d.worktreePath, 'manual.txt'), 'manual-ok\n', 'utf8')
+    liveAgents.get(d.workerSessionId).finishTurn('写好了 manual.txt，请审核后合入')
+
+    const got = await handleMcpRpcMessage(rt, {
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: { name: 'get_task', arguments: { id: d.taskId } },
+    })
+    const view = got.result.structuredContent.task
+    assert.equal(view.status, 'done')
+    assert.equal(view.worktreePath, d.worktreePath)
+    assert.equal(existsSync(join(repoDir, 'manual.txt')), false)
+
+    const merged = await handleMcpRpcMessage(rt, {
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'merge_worktree', arguments: { id: d.taskId } },
+    })
+    assert.equal(merged.result.isError, false)
+    assert.equal(merged.result.structuredContent.merged, true)
+    assert.equal(merged.result.structuredContent.cleaned, true)
+    assert.equal(readFileSync(join(repoDir, 'manual.txt'), 'utf8').replace(/\r\n/g, '\n'), 'manual-ok\n')
+    assert.equal(existsSync(d.worktreePath), false)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.6.0 autoMerge 遇部分冲突：无冲突文件先合入、冲突文件主仓不动、保留 Worktree 并唤醒 wait_tasks，支持 followup_worker 返工收敛', async () => {
+  const { root, repoDir, boardFile } = makeTempGitRepo('dsh-tb-mcp-conflict-')
+  try {
+    const { rt, liveAgents } = createMockRuntime(boardFile)
+    const d = await dispatchDirectWorkerTask(rt, {
+      title: '部分冲突测试',
+      prompt: '改 clean.txt 和 shared.txt',
+      cwd: repoDir,
+      autoMerge: true,
+    })
+    // Worker 在隔离 worktree 写 1 个无冲突文件 + 1 个与主仓冲突的文件
+    writeFileSync(join(d.worktreePath, 'clean.txt'), 'from-worker\n', 'utf8')
+    writeFileSync(join(d.worktreePath, 'shared.txt'), 'line1\nWORKER-EDIT\nline3\n', 'utf8')
+    // 主仓同时改动同一行制造真实冲突
+    writeFileSync(join(repoDir, 'shared.txt'), 'line1\nMAIN-EDIT\nline3\n', 'utf8')
+
+    const waitPromise = waitDirectTasks(rt, [d.taskId], { mode: 'all', timeoutMs: 5000 })
+    liveAgents.get(d.workerSessionId).finishTurn('已改 clean.txt 和 shared.txt')
+
+    const waitRes = await waitPromise
+    assert.equal(waitRes.done, true)
+    assert.equal(waitRes.timedOut, false)
+    const t = waitRes.tasks[0]
+    assert.equal(t.status, 'doing')
+    assert.equal(t.workerRunState, 'ended')
+    assert.ok(t.lastError.includes('shared.txt'))
+    assert.equal(t.worktreePath, d.worktreePath)
+    // 无冲突文件 clean.txt 已先合入主仓；冲突文件 shared.txt 保持主仓原样（无冲突标记）
+    assert.equal(readFileSync(join(repoDir, 'clean.txt'), 'utf8').replace(/\r\n/g, '\n'), 'from-worker\n')
+    assert.equal(readFileSync(join(repoDir, 'shared.txt'), 'utf8').replace(/\r\n/g, '\n'), 'line1\nMAIN-EDIT\nline3\n')
+
+    // 外部大脑调用 followup_worker 让原 Worker 适配主仓改动后重试
+    const fu = await followupDirectWorkerTask(rt, d.taskId, '请同步主仓的 shared.txt 改动后再完成')
+    assert.equal(fu.workerSessionId, d.workerSessionId)
+    assert.equal(rt.state.tasks.find((x) => x.id === d.taskId).workerRunState, 'running')
+
+    // Worker 把 worktree 的 shared.txt 改回与主仓一致并完成 → 自动合入收尾为 done
+    writeFileSync(join(d.worktreePath, 'shared.txt'), 'line1\nMAIN-EDIT\nline3\n', 'utf8')
+    liveAgents.get(d.workerSessionId).finishTurn('已与主仓 shared.txt 对齐')
+
+    const finalTask = rt.state.tasks.find((x) => x.id === d.taskId)
+    assert.equal(finalTask.status, 'done')
+    assert.equal(finalTask.worktreePath, null)
+    assert.equal(finalTask.lastError, '')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.6.0 失败与重启自愈：直连 Worker 异常标 failed；重启失联绝不退回 todo（防 DSH 组长抢单）', async () => {
+  const { root, repoDir, boardFile } = makeTempGitRepo('dsh-tb-mcp-fail-')
+  try {
+    const { rt, liveAgents } = createMockRuntime(boardFile)
+    const d1 = await dispatchDirectWorkerTask(rt, { title: '出错任务', prompt: 'boom', cwd: repoDir, isolateWorktree: false })
+    liveAgents.get(d1.workerSessionId).failTurn('模型调用超时')
+    const failedTask = rt.state.tasks.find((x) => x.id === d1.taskId)
+    assert.equal(failedTask.status, 'doing')
+    assert.equal(failedTask.workerRunState, 'failed')
+    assert.ok(failedTask.lastError.includes('模型调用超时'))
+
+    // 构造一条模拟进程重启后失联的 direct-worker doing 卡
+    const orphan = addTask(rt.state, {
+      title: '重启失联的直连卡',
+      cwd: repoDir,
+    })
+    orphan.autoDispatch = DIRECT_WORKER_AUTO_MARK
+    orphan.status = 'doing'
+    orphan.workerSessionId = 'dead-session-999'
+    orphan.workerRunState = 'running'
+    commitBoard(rt.state, boardFile)
+
+    const rec = await reconcileOrphanedDoingTasks(rt, { startup: true })
+    assert.equal(rec.markedFailed, 1)
+    assert.equal(rec.requeued, 0)
+    const after = rt.state.tasks.find((x) => x.id === orphan.id)
+    assert.equal(after.status, 'doing')
+    assert.equal(after.workerRunState, 'failed')
+    assert.ok(after.lastError.includes('外部调用方'))
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.6.0 Streamable HTTP MCP 传输与安全检查（POST /taskboard/mcp）+ bin/mcp-stdio.mjs 子进程端到端连通', async () => {
+  const { root, repoDir, boardFile } = makeTempGitRepo('dsh-tb-mcp-http-')
+  let server = null
+  try {
+    const { rt } = createMockRuntime(boardFile)
+    addTask(rt.state, { title: '看板已有任务', cwd: repoDir })
+    commitBoard(rt.state, boardFile)
+
+    // CLI 参数解析单测
+    assert.equal(resolveMcpUrl(parseCliArgs(['--port', '3099']), {}), 'http://127.0.0.1:3099/taskboard/mcp')
+    assert.equal(resolveMcpUrl(parseCliArgs(['--url=http://127.0.0.1:4123']), {}), 'http://127.0.0.1:4123/taskboard/mcp')
+    assert.equal(
+      resolveMcpUrl(parseCliArgs([]), { DSH_TASKBOARD_MCP_URL: 'http://127.0.0.1:4567/taskboard/mcp' }),
+      'http://127.0.0.1:4567/taskboard/mcp',
+    )
+    assert.equal(resolveMcpUrl(parseCliArgs([]), { DSH_PORT: '3888' }), 'http://127.0.0.1:3888/taskboard/mcp')
+
+    // 非 loopback 拦截单测
+    let deniedStatus = 0
+    await handleHttp(
+      rt,
+      { method: 'POST', url: '/taskboard/mcp', headers: { 'content-type': 'application/json' }, socket: { remoteAddress: '192.168.1.99' } },
+      {
+        setHeader() {},
+        end() {},
+        set statusCode(code) {
+          deniedStatus = code
+        },
+      },
+    )
+    assert.equal(deniedStatus, 403)
+
+    // 起真实临时 HTTP 服务挂 handleHttp
+    server = createServer((req, res) => {
+      handleHttp(rt, req, res)
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address()
+    const mcpUrl = `http://127.0.0.1:${port}/taskboard/mcp`
+
+    // 验证 HTTP 方法语义：OPTIONS/DELETE → 204，GET → 405，notification → 202，batch → 200
+    const optRes = await fetch(mcpUrl, { method: 'OPTIONS' })
+    assert.equal(optRes.status, 204)
+    const getRes = await fetch(mcpUrl, { method: 'GET' })
+    assert.equal(getRes.status, 405)
+    const notifRes = await fetch(mcpUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+    })
+    assert.equal(notifRes.status, 202)
+    const batchRes = await fetch(mcpUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify([
+        { jsonrpc: '2.0', id: 'p1', method: 'ping' },
+        { jsonrpc: '2.0', id: 'l1', method: 'tools/list' },
+      ]),
+    })
+    assert.equal(batchRes.status, 200)
+    const batchJson = await batchRes.json()
+    assert.equal(batchJson.length, 2)
+    assert.equal(batchJson[1].result.tools.length, MCP_TOOLS.length)
+
+    // 真实拉起 bin/mcp-stdio.mjs 子进程，走 stdin/stdout JSON-RPC 2.0 完整握手与工具调用
+    const lines = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [MCP_STDIO_BIN, '--url', mcpUrl], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString('utf8')
+      })
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf8')
+      })
+      child.on('error', reject)
+      child.on('close', (code) => {
+        if (code !== 0) return reject(new Error(`stdio bridge exited ${code}: ${stderr}`))
+        resolve(stdout.trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l)))
+      })
+
+      child.stdin.write(
+        JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }) + '\n',
+      )
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n')
+      child.stdin.write(
+        JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'list_tasks', arguments: {} } }) + '\n',
+      )
+      child.stdin.end()
+    })
+
+    // 4 条输入里有 1 条 notification（不回显），故正好返回 3 条 JSON-RPC 响应
+    assert.equal(lines.length, 3)
+    const byId = new Map(lines.map((item) => [item.id, item]))
+    assert.equal(byId.get(1).result.serverInfo.name, 'dsh-dispatch-board')
+    assert.deepEqual(
+      byId.get(2).result.tools.map((t) => t.name),
+      ['dispatch_worker', 'wait_tasks', 'get_task', 'list_tasks', 'followup_worker', 'merge_worktree'],
+    )
+    assert.equal(byId.get(3).result.isError, false)
+    assert.equal(byId.get(3).result.structuredContent.count, 1)
+    assert.equal(byId.get(3).result.structuredContent.tasks[0].title, '看板已有任务')
+
+    // 不可达地址时返回可读的 -32000 JSON-RPC 错误（不崩进程、不污染 stdout）
+    const errOuts = await forwardJsonRpcLine(
+      JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/list' }),
+      'http://127.0.0.1:1/taskboard/mcp',
+      {
+        fetchImpl: async () => {
+          throw new Error('ECONNREFUSED')
+        },
+      },
+    )
+    assert.equal(errOuts.length, 1)
+    const errObj = JSON.parse(errOuts[0])
+    assert.equal(errObj.id, 99)
+    assert.equal(errObj.error.code, -32000)
+    assert.ok(errObj.error.message.includes('DSH_TASKBOARD_MCP_URL'))
+  } finally {
+    if (server) await new Promise((r) => server.close(r))
+    rmSync(root, { recursive: true, force: true })
+  }
+})
