@@ -1,6 +1,6 @@
 {
   "name": "dsh-dispatch-board",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "DeepSeek Harness 插件：派单看板 + 工作区组长模式 + 直连 Worker MCP 服务。A dispatch board, workspace-lead mode, and direct-worker MCP server for DeepSeek Harness.",
   "type": "module",
   "main": "lib/index.js",

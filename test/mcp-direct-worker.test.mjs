@@ -12,6 +12,7 @@ import {
   MCP_TOOLS,
   WORKER_PRESET_ID,
   addTask,
+  buildSnapshot,
   clearGitRepoInfoCache,
   commitBoard,
   createEmptyBoard,
@@ -452,6 +453,12 @@ test('v0.6.0 Streamable HTTP MCP 传输与安全检查（POST /taskboard/mcp）+
     // 验证 HTTP 方法语义：OPTIONS/DELETE → 204，GET → 405，notification → 202，batch → 200
     const optRes = await fetch(mcpUrl, { method: 'OPTIONS' })
     assert.equal(optRes.status, 204)
+    // v0.6.1：handleHttp 自动捕获真实监听端口，buildSnapshot().mcp 回填给看板「设置」面板一键复制
+    const snapMcp = buildSnapshot(rt).mcp
+    assert.equal(snapMcp.endpointPath, '/taskboard/mcp')
+    assert.equal(snapMcp.port, port)
+    assert.equal(snapMcp.url, mcpUrl)
+    assert.ok(snapMcp.stdioBinPath.endsWith('/bin/mcp-stdio.mjs'))
     const getRes = await fetch(mcpUrl, { method: 'GET' })
     assert.equal(getRes.status, 405)
     const notifRes = await fetch(mcpUrl, {

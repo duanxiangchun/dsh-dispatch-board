@@ -4912,3 +4912,48 @@ test('v0.5.7 执行中动画：平台看板同样生效；runningSessions 为空
     assert.equal(nodesWithClass(rendered.tree, 'tb-card').length, 4, '任务照常渲染')
   }
 })
+
+test('v0.6.1 设置面板 MCP 接入配置：自动回填实时端口与路径，支持切换 HTTP JSON / Claude Code / stdio JSON 并提供一键复制', async () => {
+  const mcpMeta = {
+    endpointPath: '/taskboard/mcp',
+    port: 3099,
+    url: 'http://127.0.0.1:3099/taskboard/mcp',
+    stdioBinPath: 'C:/Users/duan/.dsh/local-plugins/dsh-dispatch-board-0.6.1/bin/mcp-stdio.mjs',
+  }
+  const snap = runningSnapshot({ mcp: mcpMeta })
+  const harness = createHarness({ snapshot: snap, sessionCwd: WS_A })
+  const rendered = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
+
+  // 点击顶部「设置」按钮展开面板
+  const settingsBtn = buttons(rendered.tree).find((b) => textOf(b).trim() === '设置')
+  assert.ok(settingsBtn, '顶部应有「设置」按钮')
+  settingsBtn.props.onClick()
+  let tree = await rendered.instance.run()
+
+  // 默认选中 HTTP JSON，展示实时端口 URL
+  assert.ok(includesText(tree, 'MCP 接入（外部大脑直连 Worker）'))
+  assert.equal(textOf(nodesWithClass(tree, 'tb-mcp-url')[0]), mcpMeta.url)
+  const httpCode = textOf(nodesWithClass(tree, 'tb-mcp-code')[0])
+  assert.ok(httpCode.includes('"serverUrl": "http://127.0.0.1:3099/taskboard/mcp"'))
+  assert.ok(buttons(tree).some((b) => textOf(b).trim() === '复制配置'))
+  assert.ok(buttons(tree).some((b) => textOf(b).trim() === '复制地址'))
+
+  // 切换到 Claude Code 命令
+  const claudeTab = buttons(tree).find((b) => textOf(b).trim() === 'Claude Code 命令')
+  assert.ok(claudeTab)
+  claudeTab.props.onClick()
+  tree = await rendered.instance.run()
+  assert.equal(
+    textOf(nodesWithClass(tree, 'tb-mcp-code')[0]),
+    'claude mcp add --transport http dsh-taskboard http://127.0.0.1:3099/taskboard/mcp',
+  )
+
+  // 切换到 stdio 桥接 JSON
+  const stdioTab = buttons(tree).find((b) => textOf(b).trim() === 'stdio 桥接 JSON')
+  assert.ok(stdioTab)
+  stdioTab.props.onClick()
+  tree = await rendered.instance.run()
+  const stdioCode = textOf(nodesWithClass(tree, 'tb-mcp-code')[0])
+  assert.ok(stdioCode.includes(mcpMeta.stdioBinPath))
+  assert.ok(stdioCode.includes(mcpMeta.url))
+})

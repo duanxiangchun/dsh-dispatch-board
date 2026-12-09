@@ -967,7 +967,13 @@ LeadRef        = { key: string, cwd: string, sessionId: string, title: string, l
     "updatedAt": "…ISO…"
   },
   "boardPath": "C:\\Users\\…\\.dsh\\storages\\dsh-taskboard\\board.json",
-  "pluginVersion": "0.2.0",                 // 宿主从自身 package.json 读到的版本（Client 页脚展示）
+  "mcp": {                                   // v0.6.1：运行时自动识别的 MCP 接入元信息（看板「设置」一键复制用）
+    "endpointPath": "/taskboard/mcp",
+    "port": 3000,                            // Host 从真实 HTTP 请求 `req.socket.localPort` 捕获到的监听端口（未捕获时为 null）
+    "url": "http://127.0.0.1:3000/taskboard/mcp",
+    "stdioBinPath": "C:/Users/…/bin/mcp-stdio.mjs"
+  },
+  "pluginVersion": "0.6.1",                 // 宿主从自身 package.json 读到的版本（Client 页脚展示）
   "now": "…ISO…"
 }
 ```
@@ -2758,3 +2764,8 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
     - 在现有 `/taskboard` loopback HTTP 路由内直接提供零依赖 MCP JSON-RPC 2.0 端点（支持 `initialize` / `notifications/*` / `ping` / `tools/list` / `tools/call`），暴露 `dispatch_worker`、`wait_tasks`、`get_task`、`list_tasks`、`followup_worker`、`merge_worktree` 6 个工具；
     - 同步开放 `dispatch-worker`、`followup-worker`、`wait-tasks`、`merge-worktree` 四个标准 RPC 端点，并在 `package.json` 暴露 `dsh-taskboard-mcp` CLI（`bin/mcp-stdio.mjs`）供只支持 stdio 的 MCP 客户端一键接入。
   `package.json` 0.5.12 → 0.6.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.6.1（看板「设置」内新增 MCP 配置一键复制，自动探测当前 DSH 端口与本机桥接脚本路径）：
+  ① Host：`handleHttp` 自动从真实请求 `req.socket.localPort`（及 `Host` 头端口兜底）捕获运行时监听端口并存入 `rt.mcpPort`；`buildSnapshot` 新增只读元信息 `mcp: { endpointPath, port, url, stdioBinPath }`（纯运行时视图，不落盘）。
+  ② Client：`SettingsPanel`（右侧栏看板与平台看板共用）新增「MCP 接入」区块，自动回填当前在线的 `/taskboard/mcp` 地址与本机 `bin/mcp-stdio.mjs` 绝对路径，支持切换 **HTTP JSON（Antigravity / 通用）**、**Claude Code 命令**、**stdio 桥接 JSON** 三种配置模板，提供「复制地址」与「复制配置」一键复制按钮（`navigator.clipboard` + `textarea` 回退）。
+  `package.json` 0.6.0 → 0.6.1（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。

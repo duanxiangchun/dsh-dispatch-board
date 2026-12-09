@@ -22,6 +22,9 @@ test('t-92 回归守卫：answerDraft / answerError 等 bind 字段在两份看�
     'boardBindRef.current.config',
     'boardBindRef.current.showSettings',
     'boardBindRef.current.retentionDraft',
+    'boardBindRef.current.mcp',
+    'boardBindRef.current.mcpMode',
+    'boardBindRef.current.mcpCopyState',
     'boardBindRef.current.answerDraft',
     'boardBindRef.current.answerError',
   ]
