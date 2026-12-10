@@ -25,6 +25,8 @@ test('t-92 回归守卫：answerDraft / answerError 等 bind 字段在两份看�
     'boardBindRef.current.mcp',
     'boardBindRef.current.mcpMode',
     'boardBindRef.current.mcpCopyState',
+    'boardBindRef.current.modelCatalog',
+    'boardBindRef.current.retryingSessions',
     'boardBindRef.current.answerDraft',
     'boardBindRef.current.answerError',
   ]

@@ -1096,7 +1096,7 @@ test('BoardTab（宽栏）：fullscreen 时用 .tb-board 四列，页脚含 boar
   settingsBtn.props.onClick()
   const expanded = await instance.run()
   const selects = collect(expanded).filter((node) => node.type === 'select')
-  assert.equal(selects.length, 2, 'poll-interval + dispatch-mode selects inside settings panel')
+  assert.equal(selects.length, 3, 'poll-interval + dispatch-mode + worker-model selects inside settings panel')
   const dispatchSelect = selects.find((node) => node.props['aria-label'] === '派发到')
   assert.ok(dispatchSelect, 'dispatch-mode select must render inside settings panel')
   const modeValues = collect(dispatchSelect)
@@ -4956,4 +4956,86 @@ test('v0.6.1 设置面板 MCP 接入配置：自动回填实时端口与路径�
   const stdioCode = textOf(nodesWithClass(tree, 'tb-mcp-code')[0])
   assert.ok(stdioCode.includes(mcpMeta.stdioBinPath))
   assert.ok(stdioCode.includes(mcpMeta.url))
+})
+
+test('v0.7.0 设置面板 Worker 模型切换与卡片重试警示条：展开加载模型目录、切换调 switch-worker-model、重试中卡片展示 .tb-card-retry', async () => {
+  let currentSnap = runningSnapshot({
+    retryingSessions: {
+      'worker-live': { retry: 3, maxRetries: null, provider: 'bad', message: '503 service unavailable' },
+    },
+  })
+  const harness = createHarness({
+    sessionCwd: WS_A,
+    rpc: (_ch, endpoint, payload) => {
+      if (endpoint === 'session-info') return Promise.resolve({ ok: true, value: { sessionId: payload.sessionId, cwd: WS_A } })
+      if (endpoint === 'list-models') {
+        return Promise.resolve({
+          ok: true,
+          value: {
+            groups: [
+              { id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }] },
+              { id: 'ollama', name: 'Ollama', models: [{ id: 'qwen3:32b', name: 'Qwen3 32B' }] },
+            ],
+            current: currentSnap.config.workerModel || null,
+          },
+        })
+      }
+      if (endpoint === 'switch-worker-model') {
+        currentSnap = runningSnapshot({
+          config: {
+            ...currentSnap.config,
+            workerModel: payload.clear ? null : { provider: payload.provider, model: payload.model },
+          },
+          retryingSessions: {},
+        })
+        return Promise.resolve({
+          ok: true,
+          value: {
+            workerModel: currentSnap.config.workerModel,
+            applied: 1,
+            interrupted: 1,
+            totalLive: 1,
+            errors: [],
+          },
+        })
+      }
+      return Promise.resolve({ ok: true, value: currentSnap })
+    },
+  })
+
+  const rendered = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
+
+  // 1) 重试中的 doing 卡片应渲染 .tb-card-retry（「重试 ×3」）
+  const runCard = cardByTitle(rendered.tree, 'worker 正在跑的任务')
+  const retryBadge = nodesWithClass(runCard, 'tb-card-retry')[0]
+  assert.ok(retryBadge, '处于重试退避的 doing 卡片应显示 .tb-card-retry')
+  assert.ok(textOf(retryBadge).includes('重试 ×3'))
+  assert.ok(textOf(retryBadge).includes('503 service unavailable'))
+
+  // 2) 展开设置 → 自动调 list-models 并渲染 Worker 模型下拉框与 optgroup
+  const settingsBtn = buttons(rendered.tree).find((b) => textOf(b).trim() === '设置')
+  settingsBtn.props.onClick()
+  await new Promise((r) => setTimeout(r, 10))
+  let tree = await rendered.instance.run()
+  assert.ok(harness.rpcCalls.some((c) => c.endpoint === 'list-models'))
+
+  const modelSelect = nodesWithClass(tree, 'tb-settings-model-select')[0]
+  assert.ok(modelSelect, '设置面板应渲染 Worker 模型下拉框')
+  assert.ok(includesText(modelSelect, '跟随组长 / 默认'))
+  assert.ok(includesText(modelSelect, 'DeepSeek Chat'))
+
+  // 3) 切换模型 → 调 switch-worker-model（interruptRunning=false），之后显示「立即中断在跑生效」按钮
+  modelSelect.props.onChange({ target: { value: JSON.stringify(['deepseek', 'deepseek-chat']) } })
+  await new Promise((r) => setTimeout(r, 10))
+  tree = await rendered.instance.run()
+  const switchCall = harness.rpcCalls.find((c) => c.endpoint === 'switch-worker-model')
+  assert.ok(switchCall)
+  assert.deepEqual({ ...switchCall.payload }, { provider: 'deepseek', model: 'deepseek-chat', interruptRunning: false })
+
+  const forceBtn = buttons(tree).find((b) => textOf(b).trim() === '立即中断在跑生效')
+  assert.ok(forceBtn, '选定 Worker 模型后应展示「立即中断在跑生效」按钮')
+  forceBtn.props.onClick()
+  await rendered.instance.run()
+  const forcedCalls = harness.rpcCalls.filter((c) => c.endpoint === 'switch-worker-model')
+  assert.equal(forcedCalls[forcedCalls.length - 1].payload.interruptRunning, true)
 })

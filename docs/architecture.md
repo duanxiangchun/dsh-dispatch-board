@@ -855,7 +855,9 @@ Content-Type: application/json
 | `followup-worker` | `{id, message}` | `{task, taskId, workerSessionId}` | **v0.6.0**：往已有直连任务关联的 `workerSessionId` 追发返工或补充指令（复用原对话上下文与原 Worktree），任务置回 `doing` + `workerRunState='running'` |
 | `wait-tasks` | `{ids, mode?, timeoutMs?}` | `{done, timedOut, mode, tasks}` | **v0.6.0**：服务端事件驱动长等待（`mode='all'|'any'`，默认 `'all'`；`timeoutMs` 范围 `1000..600000`，默认 `300000`），避免外部大脑反复空轮询 |
 | `merge-worktree` | `{id, cleanup?, discardOnly?}` | `MergeWorktreeResult` | **v0.6.0**：经 RPC 显式调用 `mergeAndCleanupTaskWorktree` 做逐文件三路合入或丢弃清理 |
-| `mcp` | Streamable HTTP JSON-RPC 2.0（非标准 RPC 信封） | JSON-RPC 2.0 响应 | **v0.6.0**：内置 MCP Server 端点（`POST /taskboard/mcp`，仅限 loopback），暴露 `dispatch_worker` / `wait_tasks` / `get_task` / `list_tasks` / `followup_worker` / `merge_worktree` 6 个工具；同时附带零依赖 stdio 桥接脚本 `bin/mcp-stdio.mjs` |
+| `mcp` | Streamable HTTP JSON-RPC 2.0（非标准 RPC 信封） | JSON-RPC 2.0 响应 | **v0.6.0 / v0.7.0**：内置 MCP Server 端点（`POST /taskboard/mcp`，仅限 loopback），暴露 `dispatch_worker` / `wait_tasks` / `get_task` / `list_tasks` / `followup_worker` / `merge_worktree` / `switch_worker_model` 7 个工具；同时附带零依赖 stdio 桥接脚本 `bin/mcp-stdio.mjs` |
+| `list-models` | `{}` | `{groups: ModelGroup[], current: WorkerModel\|null}` | **v0.7.0**：读取 `ctx.llm.listProviders()` / `listModels()` 返回当前 DSH 可用模型目录（按 provider 分组）以及看板当前配置的 `config.workerModel` |
+| `switch-worker-model` | `{provider?, model?, reasoningEffort?, clear?, taskId?, interruptRunning?}` | `{workerModel, applied, interrupted, totalLive, errors}` | **v0.7.0**：设置/清除看板全局 `config.workerModel`，并立即同步到所有在跑 Worker（含组长派出的 `subagent` 与直连 Worker）；正常在跑的 Worker 下一步请求自动切过去，正在 `llm/retry` 重试卡死的 Worker（或传入 `interruptRunning:true` 时全部在跑 Worker）自动 `cancel({keepInbox:true}) + followup` 原地无缝续跑 |
 
 ### 3.1.1 主会话 / 工作区组长端点（v0.2.0）
 
@@ -912,7 +914,8 @@ LeadRef        = { key: string, cwd: string, sessionId: string, title: string, l
       "<key>": { "sessionId": "…", "title": "…", "cwd": "C:\\work\\demo", "createdAt": "…ISO…" }
     },
     "workspaceFilter": "",                  // v0.2.3：看板「工作区」过滤选择（"" = 全部工作区）
-    "workspaceDraft": ""                    // v0.2.3：新建行「任务所属工作区」选择（"" = 未选择）
+    "workspaceDraft": "",                   // v0.2.3：新建行「任务所属工作区」选择（"" = 未选择）
+    "workerModel": null                     // v0.7.0：全局 Worker 模型（null = 跟随组长/默认；或 {provider, model, reasoningEffort?}）
   },
   "tasks": [ Task… ],                       // 全部状态，client 自己分组
   "poll": {
@@ -935,6 +938,9 @@ LeadRef        = { key: string, cwd: string, sessionId: string, title: string, l
       "preset": "taskboard-dispatch"|"standard"|…|null, "root": true }
   ],
   "runningSessions": ["…"],                 // v0.5.7：此刻真正在跑的会话 id（根会话 + 任务的 worker 会话；纯运行时视图，不落盘）
+  "retryingSessions": {                     // v0.7.0：此刻处于 llm/retry 重试退避的会话运行时视图（sessionId → {retry, maxRetries, provider, message, updatedAt}，不落盘）
+    "<sessionId>": { "retry": 3, "maxRetries": null, "provider": "…", "message": "…", "updatedAt": "…ISO…" }
+  },
   "leads": {                                // v0.2.0：组长 / 主会话运行时视图（client 组长条用）
     "main": { "sessionId": "…", "title": "…", "live": true, "busy": false, "archived": false },  // 未绑定 = null
     "workspaces": [                         // 按 config.workspaceLeads 的对象键顺序
@@ -2769,3 +2775,13 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   ① Host：`handleHttp` 自动从真实请求 `req.socket.localPort`（及 `Host` 头端口兜底）捕获运行时监听端口并存入 `rt.mcpPort`；`buildSnapshot` 新增只读元信息 `mcp: { endpointPath, port, url, stdioBinPath }`（纯运行时视图，不落盘）。
   ② Client：`SettingsPanel`（右侧栏看板与平台看板共用）新增「MCP 接入」区块，自动回填当前在线的 `/taskboard/mcp` 地址与本机 `bin/mcp-stdio.mjs` 绝对路径，支持切换 **HTTP JSON（Antigravity / 通用）**、**Claude Code 命令**、**stdio 桥接 JSON** 三种配置模板，提供「复制地址」与「复制配置」一键复制按钮（`navigator.clipboard` + `textarea` 回退）。
   `package.json` 0.6.0 → 0.6.1（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.7.0（看板全局 Worker 模型热切换 + 重试卡死秒级自救）：
+  ① **根因解决**：DSH `dsh-agent-loop` 在单步 `while(true)` 重试循环里锁死旧模型，`dsh-llm-retry` 遇不可用模型时会反复死磕旧模型。现新增持久化配置 `config.workerModel`（`null` = 跟随组长/默认，或 `{provider, model, reasoningEffort?}`），支持在看板「设置」随时切换全部 Worker 模型：
+    - 切换后立即向所有在跑 Worker（含组长派出的 `subagent` 与 MCP 直连 Worker）执行 `worker.model.select(selection)`，正常在跑的 Worker 下一步请求自动无缝切过去；
+    - 监听 `session/event` 的 `llm/retry` / `assistant/message` / `turn/end`，实时跟踪 `retryingSessions`；遇到正在重试卡死的 Worker（或用户点击「立即中断在跑生效」传 `interruptRunning:true`），自动执行 `worker.cancel({kind:'user'}, {keepInbox:true})` + 同步 `worker.followup(...)`，借助 DSH 原生 `wakingAfterAbort` 原地保留上下文与 Git Worktree 立即换新模型续跑（`direct-worker` 增加 `switchingModel` / `inbox.hasPending` 保护，绝不误判为 `aborted` 收尾）；
+    - 新启动的 `subagent`（`subagent/start`）与直连 Worker（`dispatchDirectWorkerTask`）自动继承 `config.workerModel`；当 `config.workerModel === null` 时，若用户在对话中切换了工作区组长模型（`model/selection`），宿主也自动同步到该组长名下的在跑 Worker 并解救重试卡死任务。
+  ② **协议与看板 UI**：
+    - 新增 `list-models`、`switch-worker-model` 两个 RPC 端点，快照新增纯运行时字段 `retryingSessions`，MCP 新增 `switch_worker_model` 工具（共 7 个）；
+    - 看板「设置」面板新增「Worker 模型」分组下拉框（按 provider 分组加载 DSH 全部可用模型）与「立即中断在跑生效」按钮；「进行中」卡片对处于重试退避的 Worker 显示醒目的橙色 `重试 ×N` 警示标签。
+  `package.json` 0.6.1 → 0.7.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
