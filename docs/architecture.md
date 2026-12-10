@@ -856,7 +856,7 @@ Content-Type: application/json
 | `wait-tasks` | `{ids, mode?, timeoutMs?}` | `{done, timedOut, mode, tasks}` | **v0.6.0**：服务端事件驱动长等待（`mode='all'|'any'`，默认 `'all'`；`timeoutMs` 范围 `1000..600000`，默认 `300000`），避免外部大脑反复空轮询 |
 | `merge-worktree` | `{id, cleanup?, discardOnly?}` | `MergeWorktreeResult` | **v0.6.0**：经 RPC 显式调用 `mergeAndCleanupTaskWorktree` 做逐文件三路合入或丢弃清理 |
 | `mcp` | Streamable HTTP JSON-RPC 2.0（非标准 RPC 信封） | JSON-RPC 2.0 响应 | **v0.6.0 / v0.7.0**：内置 MCP Server 端点（`POST /taskboard/mcp`，仅限 loopback），暴露 `dispatch_worker` / `wait_tasks` / `get_task` / `list_tasks` / `followup_worker` / `merge_worktree` / `switch_worker_model` 7 个工具；同时附带零依赖 stdio 桥接脚本 `bin/mcp-stdio.mjs` |
-| `list-models` | `{}` | `{groups: ModelGroup[], current: WorkerModel\|null}` | **v0.7.0**：读取 `ctx.llm.listProviders()` / `listModels()` 返回当前 DSH 可用模型目录（按 provider 分组）以及看板当前配置的 `config.workerModel` |
+| `list-models` | `{}` | `{groups: ModelGroup[], current: WorkerModel\|null}` | **v0.7.0 / v0.7.1**：读取 `ctx.llm.listProviders()` / `listModels()` / `resolveModelInfo()` 返回当前 DSH 可用模型目录（按 provider 分组，含各模型可选思考强度 `reasoning.efforts` / `defaultEffort`）以及看板当前配置的 `config.workerModel` |
 | `switch-worker-model` | `{provider?, model?, reasoningEffort?, clear?, taskId?, interruptRunning?}` | `{workerModel, applied, interrupted, totalLive, errors}` | **v0.7.0**：设置/清除看板全局 `config.workerModel`，并立即同步到所有在跑 Worker（含组长派出的 `subagent` 与直连 Worker）；正常在跑的 Worker 下一步请求自动切过去，正在 `llm/retry` 重试卡死的 Worker（或传入 `interruptRunning:true` 时全部在跑 Worker）自动 `cancel({keepInbox:true}) + followup` 原地无缝续跑 |
 
 ### 3.1.1 主会话 / 工作区组长端点（v0.2.0）
@@ -2785,3 +2785,8 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
     - 新增 `list-models`、`switch-worker-model` 两个 RPC 端点，快照新增纯运行时字段 `retryingSessions`，MCP 新增 `switch_worker_model` 工具（共 7 个）；
     - 看板「设置」面板新增「Worker 模型」分组下拉框（按 provider 分组加载 DSH 全部可用模型）与「立即中断在跑生效」按钮；「进行中」卡片对处于重试退避的 Worker 显示醒目的橙色 `重试 ×N` 警示标签。
   `package.json` 0.6.1 → 0.7.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.7.1（看板「Worker 模型」新增「思考强度」联动选择）：
+  ① Host：`listAvailableModels` 通过 `ctx.llm.resolveModelInfo(providerId, modelId)` 补齐每个模型的 `reasoning: { efforts: [{id, name, description?}], defaultEffort? }`；`workerModelLabel` 在指定思考强度时带出强度标签。
+  ② Client：看板「设置」的「Worker 模型」旁在选中支持推理强度的模型时自动显示 **「思考强度」** 下拉框（支持「默认」及模型全部可选档位），切换模型自动清空不兼容旧档位，切换思考强度立即调 `switch-worker-model` 同步到所有在跑 Worker（含「立即中断在跑生效」保留当前所选思考强度）。
+  `package.json` 0.7.0 → 0.7.1（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。

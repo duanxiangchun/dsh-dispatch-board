@@ -121,6 +121,21 @@ function createMockEnv() {
         if (pid === 'ollama') return [{ id: 'qwen3:32b', name: 'Qwen3 32B' }]
         return []
       },
+      resolveModelInfo: async (pid, mid) => {
+        if (pid === 'deepseek' && mid === 'deepseek-reasoner') {
+          return {
+            reasoning: {
+              defaultEffort: 'medium',
+              efforts: [
+                { id: 'low', name: 'Low' },
+                { id: 'medium', name: 'Medium' },
+                { id: 'high', name: 'High' },
+              ],
+            },
+          }
+        }
+        return {}
+      },
       resolveCallConfig: async (sel) => {
         if (sel.model === 'non-existent') throw new Error('unknown model')
         return { config: sel }
@@ -181,6 +196,12 @@ test('v0.7.0 normalizeWorkerModel / normalizeConfig 与 listAvailableModels 容�
     assert.equal(groups.length, 2, '异常 provider 被跳过，其余正常返回')
     assert.equal(groups[0].id, 'deepseek')
     assert.equal(groups[0].models.length, 2)
+    assert.equal(groups[0].models[0].reasoning, undefined)
+    assert.equal(groups[0].models[1].reasoning.defaultEffort, 'medium')
+    assert.deepEqual(
+      groups[0].models[1].reasoning.efforts.map((e) => e.id),
+      ['low', 'medium', 'high'],
+    )
     assert.equal(groups[1].id, 'ollama')
   } finally {
     rmSync(env.root, { recursive: true, force: true })

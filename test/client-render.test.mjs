@@ -4973,7 +4973,24 @@ test('v0.7.0 设置面板 Worker 模型切换与卡片重试警示条：展开�
           ok: true,
           value: {
             groups: [
-              { id: 'deepseek', name: 'DeepSeek', models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }] },
+              {
+                id: 'deepseek',
+                name: 'DeepSeek',
+                models: [
+                  {
+                    id: 'deepseek-chat',
+                    name: 'DeepSeek Chat',
+                    reasoning: {
+                      defaultEffort: 'medium',
+                      efforts: [
+                        { id: 'low', name: '低' },
+                        { id: 'medium', name: '中' },
+                        { id: 'high', name: '高' },
+                      ],
+                    },
+                  },
+                ],
+              },
               { id: 'ollama', name: 'Ollama', models: [{ id: 'qwen3:32b', name: 'Qwen3 32B' }] },
             ],
             current: currentSnap.config.workerModel || null,
@@ -4984,7 +5001,13 @@ test('v0.7.0 设置面板 Worker 模型切换与卡片重试警示条：展开�
         currentSnap = runningSnapshot({
           config: {
             ...currentSnap.config,
-            workerModel: payload.clear ? null : { provider: payload.provider, model: payload.model },
+            workerModel: payload.clear
+              ? null
+              : {
+                  provider: payload.provider,
+                  model: payload.model,
+                  ...(payload.reasoningEffort ? { reasoningEffort: payload.reasoningEffort } : {}),
+                },
           },
           retryingSessions: {},
         })
@@ -5032,10 +5055,27 @@ test('v0.7.0 设置面板 Worker 模型切换与卡片重试警示条：展开�
   assert.ok(switchCall)
   assert.deepEqual({ ...switchCall.payload }, { provider: 'deepseek', model: 'deepseek-chat', interruptRunning: false })
 
+  // 4) v0.7.1：选中支持思考强度的模型后，展示「思考强度」下拉框；切到「high」后同步带出 reasoningEffort
+  const effortSelect = nodesWithClass(tree, 'tb-settings-effort-select')[0]
+  assert.ok(effortSelect, '支持思考强度的模型应渲染「思考强度」下拉框')
+  assert.ok(includesText(effortSelect, '默认（中）'))
+  effortSelect.props.onChange({ target: { value: 'high' } })
+  await new Promise((r) => setTimeout(r, 10))
+  tree = await rendered.instance.run()
+  const effortCalls = harness.rpcCalls.filter((c) => c.endpoint === 'switch-worker-model')
+  assert.deepEqual(
+    { ...effortCalls[effortCalls.length - 1].payload },
+    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high', interruptRunning: false },
+  )
+
   const forceBtn = buttons(tree).find((b) => textOf(b).trim() === '立即中断在跑生效')
   assert.ok(forceBtn, '选定 Worker 模型后应展示「立即中断在跑生效」按钮')
   forceBtn.props.onClick()
+  await new Promise((r) => setTimeout(r, 10))
   await rendered.instance.run()
   const forcedCalls = harness.rpcCalls.filter((c) => c.endpoint === 'switch-worker-model')
-  assert.equal(forcedCalls[forcedCalls.length - 1].payload.interruptRunning, true)
+  assert.deepEqual(
+    { ...forcedCalls[forcedCalls.length - 1].payload },
+    { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high', interruptRunning: true },
+  )
 })
