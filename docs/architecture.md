@@ -855,11 +855,11 @@ Content-Type: application/json
 | `followup-worker` | `{id, message}` | `{task, taskId, workerSessionId}` | **v0.6.0**：往已有直连任务关联的 `workerSessionId` 追发返工或补充指令（复用原对话上下文与原 Worktree），任务置回 `doing` + `workerRunState='running'` |
 | `wait-tasks` | `{ids, mode?, timeoutMs?}` | `{done, timedOut, mode, tasks}` | **v0.6.0**：服务端事件驱动长等待（`mode='all'|'any'`，默认 `'all'`；`timeoutMs` 范围 `1000..600000`，默认 `300000`），避免外部大脑反复空轮询 |
 | `merge-worktree` | `{id, cleanup?, discardOnly?}` | `MergeWorktreeResult` | **v0.6.0**：经 RPC 显式调用 `mergeAndCleanupTaskWorktree` 做逐文件三路合入或丢弃清理 |
-| `mcp` | Streamable HTTP JSON-RPC 2.0（非标准 RPC 信封） | JSON-RPC 2.0 响应 | **v0.6.0 / v0.7.0**：内置 MCP Server 端点（`POST /taskboard/mcp`，仅限 loopback），暴露 `dispatch_worker` / `wait_tasks` / `get_task` / `list_tasks` / `followup_worker` / `merge_worktree` / `switch_worker_model` 7 个工具；同时附带零依赖 stdio 桥接脚本 `bin/mcp-stdio.mjs` |
+| `mcp` | Streamable HTTP JSON-RPC 2.0（非标准 RPC 信封） | JSON-RPC 2.0 响应 | **v0.6.0 / v0.7.0 / v0.8.1**：内置 MCP Server 端点（`POST /taskboard/mcp`，仅限 loopback），暴露 `dispatch_worker` / `wait_tasks` / `get_task` / `list_tasks` / `followup_worker` / `merge_worktree` / `switch_worker_model` / `list_schedules` / `save_schedule` / `delete_schedule` / `run_schedule` 11 个工具；同时附带零依赖 stdio 桥接脚本 `bin/mcp-stdio.mjs` |
 | `list-models` | `{}` | `{groups: ModelGroup[], current: WorkerModel\|null}` | **v0.7.0 / v0.7.1**：读取 `ctx.llm.listProviders()` / `listModels()` / `resolveModelInfo()` 返回当前 DSH 可用模型目录（按 provider 分组，含各模型可选思考强度 `reasoning.efforts` / `defaultEffort`）以及看板当前配置的 `config.workerModel` |
 | `switch-worker-model` | `{provider?, model?, reasoningEffort?, clear?, taskId?, interruptRunning?}` | `{workerModel, applied, interrupted, totalLive, errors}` | **v0.7.0**：设置/清除看板全局 `config.workerModel`，并立即同步到所有在跑 Worker（含组长派出的 `subagent` 与直连 Worker）；正常在跑的 Worker 下一步请求自动切过去，正在 `llm/retry` 重试卡死的 Worker（或传入 `interruptRunning:true` 时全部在跑 Worker）自动 `cancel({keepInbox:true}) + followup` 原地无缝续跑 |
-| `add-schedule` | `{title, note?, cwd?, sessionId?, kind?, intervalMinutes?, dailyTime?, executionMode?, enabled?, skipIfActive?}` | `{schedule}` | **v0.8.0**：新建定时 SOP 任务（支持 `interval` 每隔 N 分钟 / `daily` 每天固定 `HH:MM`、`lead` 组长派单 / `direct-worker` 直连纯 Worker、以及 `skipIfActive` 防堆积开关） |
-| `update-schedule` | `{id, patch \| ...fields}` | `{schedule}` | **v0.8.0**：修改定时 SOP 的标题、SOP 正文、周期、启用/暂停状态、防堆积开关或执行方式，自动重算 `nextRunAt` |
+| `add-schedule` | `{title, steps?, verify?, onVerifyFail?, note?, cwd?, sessionId?, kind?, intervalMinutes?, dailyTime?, executionMode?, enabled?, skipIfActive?}` | `{schedule}` | **v0.8.0 / v0.8.1**：新建定时 SOP 任务（支持结构化 `steps` 执行流程 + `verify` 独立验证标准 + `onVerifyFail` 验证失败策略 `'needs-user'\|'retry-once'\|'record-error'`，并兼容自由文本 `note`；支持 `interval` 每隔 N 分钟 / `daily` 每天固定 `HH:MM`、`lead` 组长派单 / `direct-worker` 直连纯 Worker、以及 `skipIfActive` 防堆积开关） |
+| `update-schedule` | `{id, patch \| ...fields}` | `{schedule}` | **v0.8.0 / v0.8.1**：修改定时 SOP 的标题、执行流程（`steps`）、独立验证标准（`verify`）、失败策略（`onVerifyFail`）、补充备注（`note`）、周期、启用/暂停状态、防堆积开关或执行方式，自动重算 `nextRunAt` |
 | `delete-schedule` | `{id}` | `{deleted}` | **v0.8.0**：删除指定定时 SOP（不影响已经生成的历史任务卡） |
 | `run-schedule` | `{id}` | `{schedule, task, skipped?, reason?}` | **v0.8.0**：无视下次触发时间与暂停状态，立即按该 SOP 触发一次建卡/直连执行，并刷新 `lastRunAt` / `nextRunAt` / `runCount` |
 
@@ -1140,6 +1140,10 @@ ctx.effect(() => ctx.webServer.register({
 | `taskboard_add` | `{title, note?, workspace?, parentTaskId?, dependsOn?}` | 新建任务（`source='agent'`，`sessionId=exec.agent.session.id`）；`workspace` v0.2.0 新增，`parentTaskId` v0.3.5 可选关联父任务，`dependsOn` v0.4.0 可选声明前置依赖 |
 | `taskboard_update` | `{id, status?, result?, assignee?, note?, lastError?, needsUser?, question?, questionOptions?, dependsOn?}` | 更新任务（模型工具执行前均调 `reloadBoardIfStale` 对齐磁盘状态）；`status` 非法迁移返回错误文本；`lastError` 供组长记录故障或阻塞原因（派发失败 / 缺工作目录 / worker 异常；不写向用户的提问）；**`assignee` 语义（v0.2.9）**：写子 Agent 的 label / 名字（自由文本）即可，**不要写会话 id**——会话 id 由宿主记在 `workerSessionId`（宿主独占、模型不可写、不进 `taskBrief`，§2）；v0.2.2 起 `needsUser:true` + `question` 用来「问用户」（§1.9），`needsUser:false` 取消提问，`askedBy` 取 `exec.agent.session.id`；任务已归档且未同时改 `status` 时设置 `needsUser:true` / `question` → 工具报 `conflict`（不写盘，§1.9）；v0.2.4 起**组长**（`taskboard-dispatch`）把轮询投递任务置 `doing` 时，宿主额外记一条一次性「即将派 worker」意图（进程内，不落盘；派发闸门据此复用原卡片，§1.8） |
 | `taskboard_merge_worktree` | `{id, cleanup?, discardOnly?}` | 将任务关联的隔离 Git Worktree（`task.worktreePath`）改动**逐文件三方合并**进主工作区，成功后清理 Worktree 目录与临时分支 `taskboard/<id>`。先卸载所有依赖 Junction 软链，把 Worktree 内未提交文件快照提交至临时分支，且**快照后 `git status --porcelain --untracked-files=all` 必须为空**（软链没卸干净 / 快照后仍脏 → 放弃合入、保留工作树、返回 `conflict:true`）。**v0.5.11（误删事故根因：v0.5.2 的 `git diff` + 按文件 `git apply` 区分不了「用户未提交 WIP / 前序切片改动 / 工作树快照遗漏」，删除动作直接落到主工作区未提交文件上）**：合入改为**逐文件三方合并** —— base = `merge-base(主仓 HEAD, 工作树 HEAD)`（失败回退 `task.worktreeBaseCommit`），ours = **主工作区当前工作树文件内容**，theirs = 工作树快照 HEAD，改动清单 = `git diff --name-status -z --no-renames <base>..<theirs>`（含 A/M/D/T）；预检阶段算好全部动作，任一冲突 → 整次放弃、主工作区零写入：主工作区内容已与 theirs 逐字节相同 → alreadyApplied 跳过（摘要「N 个文件已在主工作区存在」）；worker 侧新增遇到主工作区同路径已有文件（内容不同）→ 冲突、绝不覆盖；worker 侧删除只在「主仓 HEAD 有该文件且主工作区仍逐字节等于 HEAD」时执行，主工作区有改动或是未跟踪文件 → 冲突、永不删除；双方都改 → `git merge-file -p` 文本三方合并（二进制 / `T` 类型变化 / merge-file 报错 → 冲突）；依赖软链目录（`task.worktreeLinks` 里的 `node_modules` / `.venv` / `venv`）下的路径一律冲突。只对本次 worker 改动路径定点 `writeFileSync` / `unlinkSync`（Buffer 原样写、best-effort 保留 `100755`），**绝不** `git apply` / `checkout` / `reset --hard` / `stash` / `clean`；删除 / 覆盖前再确认文件仍逐字节等于预检内容（被并发修改 → 放弃本次合入并回滚已写文件）。**v0.5.12（用户反馈：冲突应组长介入而不是整段放弃）**：存在冲突文件时**不整段放弃** —— 无冲突文件先合入（同样走写入前 drift 复核、失败回滚），冲突文件在主工作区保持原样绝不写入，**不做 cleanup、不删工作树、恢复依赖软链**，返回 `{merged:false, conflict:true, cleaned:false, conflictFiles}` + 摘要「已合入 N 个无冲突文件；M 个文件冲突需组长处理：…；冲突文件在主工作区保持原样，隔离工作树保留在 …」；一个文件都没写过时仍沿用旧句式「合入主工作区检测到冲突（主工作区未被修改）」；组长手工处理冲突文件后**重跑本工具**即可完成合入与回收；传 `discardOnly:true` 则不合入改动、直接卸载软链并回收 Worktree 与临时分支 |
+| `taskboard_schedule_list` | `{enabledOnly?, allWorkspaces?}` | **v0.8.1**：列出定时 SOP 列表（含 id、名称、周期、执行方式、启停、`steps`、`verify`、`onVerifyFail`、下次执行时间与最近任务）。默认仅返回当前会话所在工作区的 SOP（`allWorkspaces:true` 返回全部）；**拦截 `taskboard-worker` 预设调用**，仅允许组长与主对话使用 |
+| `taskboard_schedule_save` | `{id?, title?, steps?, verify?, onVerifyFail?, note?, kind?, intervalMinutes?, dailyTime?, executionMode?, enabled?, skipIfActive?, workspace?}` | **v0.8.1**：创建或按 `id` 修改定时 SOP（省略 `id` 时 `title` 必填，默认绑定当前会话 `cwd` 或按 `workspace` 解析）。拦截 `taskboard-worker` 调用；保存后立即落盘 `board.json` 并同步到看板「定时」页 |
+| `taskboard_schedule_delete` | `{id}` | **v0.8.1**：删除指定定时 SOP（不影响已生成的历史任务卡）；拦截 `taskboard-worker` 调用 |
+| `taskboard_schedule_run` | `{id}` | **v0.8.1**：立即试跑一次指定定时 SOP（建卡交组长或直连纯 Worker）；拦截 `taskboard-worker` 调用 |
 
 **`taskboard_add.workspace`（v0.2.0，可选）**：工作区 id / 名称 / 绝对路径，用于主会话往任意工作区派任务。
 
@@ -2822,3 +2826,17 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
     - 「看板设置」页重新梳理为三大独立区块卡片（调度与 Worker 执行、归档自动清理、MCP 接入）；
     - 新增「定时 SOP」独立管理页，支持新建/编辑定时 SOP（快捷周期预设、固定时间选择、执行方式选择、完整 SOP 文本编辑并支持贴图、防堆积开关）、一键立即执行、暂停/启用、查看下次执行时间与跳转最近一次生成的任务详情。
   `package.json` 0.7.4 → 0.8.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.8.1（结构化定时 SOP「执行流程 + 独立验证 + 失败门禁」+ 组长 / MCP 自建自改 SOP 工具）：
+  ① **结构化 SOP 模型与执行验收门禁（`lib/index.js`）**：
+    - `Schedule` 新增三项结构化字段（完全兼容 v0.8.0 的自由文本 `note`）：
+      - `steps`（执行流程步骤）、`verify`（独立验证标准 / 校验命令）、`onVerifyFail`（验证不通过策略：`'needs-user'` 进「待你处理」告警 [默认] / `'retry-once'` 自动返工重试 1 次后仍失败则进「待你处理」 / `'record-error'` 仅记录异常到 `lastError` 不打扰人）；
+    - `executeScheduleOnce` 通过 `buildScheduleTaskNote(schedule, { directWorker })` 自动拼装结构化 SOP 任务指令（包含「执行流程」「独立验证标准」「验证不通过处理策略」）；
+    - 直连纯 Worker 模式下若 SOP 定义了 `verify`，提示词要求末尾输出 `VERIFY_STATUS: PASS` 或 `VERIFY_STATUS: FAIL：<原因>`，`settleDirectWorker` 经 `parseSopVerifyOutcome` 自动执行验收门禁：`FAIL` 时按 `onVerifyFail` 自动进入「待你处理」带预设选项、触发 1 次自动返工重试、或记录 `lastError` 留档。
+  ② **组长与 MCP 定时 SOP 工具集（`lib/index.js` + `presets/taskboard.patch.yml`）**：
+    - 模型侧全局新增 4 个工具：`taskboard_schedule_list`、`taskboard_schedule_save`（按 `id` 新建或更新）、`taskboard_schedule_delete`、`taskboard_schedule_run`，均内置 `taskboard-worker` 权限拦截（仅工作区组长与主对话可读写定时 SOP，防止 worker 擅自改写或套娃创建定时计划）；
+    - 内置 MCP Server 同步新增 `list_schedules` / `save_schedule` / `delete_schedule` / `run_schedule`（共 11 个 MCP 工具）；
+    - 更新 `taskboard-dispatch` 组长人设（`presets/taskboard.patch.yml`）：明确收到定时 SOP 任务时必须严格执行「先执行、再独立验证、未通过按 `onVerifyFail` 处置」的闭环，并说明何时可代用户创建/迭代定时 SOP（需用户明确提出或确认）。
+  ③ **定时 SOP 表单与卡片升级（`lib/client.js`）**：
+    - 「定时 SOP」表单拆分为「执行流程（steps）」「独立验证标准（verify）」「验证不通过时（onVerifyFail）」三段清晰输入，卡片同步预览流程与验证摘要及失败策略徽章。
+  `package.json` 0.8.0 → 0.8.1（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。

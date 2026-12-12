@@ -516,7 +516,19 @@ test('v0.6.0 Streamable HTTP MCP 传输与安全检查（POST /taskboard/mcp）+
     assert.equal(byId.get(1).result.serverInfo.name, 'dsh-dispatch-board')
     assert.deepEqual(
       byId.get(2).result.tools.map((t) => t.name),
-      ['dispatch_worker', 'wait_tasks', 'get_task', 'list_tasks', 'followup_worker', 'merge_worktree', 'switch_worker_model'],
+      [
+        'dispatch_worker',
+        'wait_tasks',
+        'get_task',
+        'list_tasks',
+        'followup_worker',
+        'merge_worktree',
+        'switch_worker_model',
+        'list_schedules',
+        'save_schedule',
+        'delete_schedule',
+        'run_schedule',
+      ],
     )
     assert.equal(byId.get(3).result.isError, false)
     assert.equal(byId.get(3).result.structuredContent.count, 1)
