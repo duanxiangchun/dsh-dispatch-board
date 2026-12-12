@@ -6,6 +6,7 @@ import { join } from 'node:path'
 
 import {
   DEFAULT_STALE_CHECK_MINUTES,
+  DIRECT_WORKER_AUTO_MARK,
   MAX_STALE_NUDGES_PER_VERSION,
   addTask,
   applyTaskUpdate,
@@ -16,7 +17,7 @@ import {
   workspaceKeyForCwd,
 } from '../lib/index.js'
 
-function createWatchdogRuntime() {
+function createWatchdogRuntime(extraServices = {}) {
   const root = mkdtempSync(join(tmpdir(), 'dsh-tb-stale-'))
   const workDirA = join(root, 'repo-a')
   const workDirB = join(root, 'repo-b')
@@ -50,6 +51,7 @@ function createWatchdogRuntime() {
     sessions: {
       flush: async () => true,
     },
+    ...extraServices,
   }
   const ctx = {
     get: (name) => services[name],
@@ -83,8 +85,9 @@ function createWatchdogRuntime() {
   return { root, workDirA, workDirB, rt, liveAgents, makeAgent, leadA, leadB }
 }
 
-test('v0.8.2 normalizeConfig：staleCheckMinutes 默认 5 分钟，支持 0 关闭与 0..1440 范围校验', () => {
+test('v0.8.2/v0.8.3 normalizeConfig：staleCheckMinutes 默认 5 分钟，单状态最多提醒 1 次省 Token', () => {
   assert.equal(normalizeConfig({}).staleCheckMinutes, DEFAULT_STALE_CHECK_MINUTES)
+  assert.equal(MAX_STALE_NUDGES_PER_VERSION, 1)
   assert.equal(normalizeConfig({ staleCheckMinutes: 0 }).staleCheckMinutes, 0)
   assert.equal(normalizeConfig({ staleCheckMinutes: 10 }).staleCheckMinutes, 10)
   assert.equal(normalizeConfig({ staleCheckMinutes: 1440 }).staleCheckMinutes, 1440)
@@ -92,24 +95,31 @@ test('v0.8.2 normalizeConfig：staleCheckMinutes 默认 5 分钟，支持 0 关�
   assert.equal(normalizeConfig({ staleCheckMinutes: 99999 }).staleCheckMinutes, DEFAULT_STALE_CHECK_MINUTES)
 })
 
-test('v0.8.2 闲置 doing 卡片巡检：5 分钟无在跑任务合并提醒组长，不打扰在跑/重试/提问/子卡活跃/忙碌组长', async () => {
+test('v0.8.3 省 Token 巡检：无异常卡片直接跳过零调用，仅异常 doing 卡片单次触发组长', async () => {
   const { root, workDirA, workDirB, rt, makeAgent, leadA, leadB } = createWatchdogRuntime()
   try {
     const t0 = new Date(2026, 11, 12, 12, 0, 0, 0).getTime()
 
-    // 1) t-1：干完活但忘记移卡（worker 已 ended，静置 6 分钟）→ 应该提醒 leadA
+    // 空看板或全部 todo/done → 0 次触发、0 Token
+    addTask(rt.state, { title: '正常待开始任务', cwd: workDirA }, t0)
+    const clean = await inspectIdleDoingCards(rt, { now: t0 + 10 * 60 * 1000 })
+    assert.equal(clean.checked, 0)
+    assert.equal(clean.nudged, 0)
+    assert.equal(leadA.received.length, 0)
+
+    // 1) t-2：干完活但忘记移卡（worker 已 ended，静置 6 分钟）→ 异常，提醒 leadA
     const t1 = addTask(rt.state, { title: '修复超时后忘记移卡', cwd: workDirA }, t0)
     applyTaskUpdate(rt.state, t1.id, { status: 'doing' }, t0)
     t1.workerRunState = 'ended'
     t1.workerSessionId = 'worker-done-1'
     t1.updatedAt = new Date(t0).toISOString()
 
-    // 2) t-2：组长小活直办标了 doing 却没收尾（workerRunState=null，静置 6 分钟）→ 同工作区合并到同一条消息里提醒 leadA
+    // 2) t-3：组长标了 doing 却没收尾（workerRunState=null，静置 6 分钟）→ 同工作区合并成 1 条消息提醒 leadA
     const t2 = addTask(rt.state, { title: '改完文档忘置 done', cwd: workDirA }, t0)
     applyTaskUpdate(rt.state, t2.id, { status: 'doing' }, t0)
     t2.updatedAt = new Date(t0).toISOString()
 
-    // 3) t-3：有在跑的 worker → 绝不误报
+    // 3) 有在跑的 worker → 正常跳过
     const t3 = addTask(rt.state, { title: '正在干活的卡片', cwd: workDirA }, t0)
     applyTaskUpdate(rt.state, t3.id, { status: 'doing' }, t0)
     makeAgent('worker-live-3', workDirA, 'running')
@@ -117,19 +127,25 @@ test('v0.8.2 闲置 doing 卡片巡检：5 分钟无在跑任务合并提醒组�
     t3.workerRunState = 'running'
     t3.updatedAt = new Date(t0).toISOString()
 
-    // 4) t-4：worker 正在 llm/retry 重试 → 绝不误报
+    // 4) worker 正在 llm/retry 重试 → 正常跳过
     const t4 = addTask(rt.state, { title: '正在重试模型的卡片', cwd: workDirA }, t0)
     applyTaskUpdate(rt.state, t4.id, { status: 'doing' }, t0)
     t4.workerSessionId = 'worker-retry-4'
     rt.retryingSessions.set('worker-retry-4', { retry: 2 })
     t4.updatedAt = new Date(t0).toISOString()
 
-    // 5) t-5：已标 needsUser=true 等用户回复 → 绝不误报
+    // 5) 已标 needsUser=true 等用户回复 → 正常跳过
     const t5 = addTask(rt.state, { title: '等待用户决策', cwd: workDirA }, t0)
     applyTaskUpdate(rt.state, t5.id, { status: 'doing', needsUser: true, question: '选方案 A 还是 B？' }, t0)
     t5.updatedAt = new Date(t0).toISOString()
 
-    // 6) t-6：父任务名下还有 doing 子卡 t-7（在跑）→ 父卡不算闲置
+    // 6) MCP 直连纯 Worker 卡 → 绕过 DSH 组长，绝不唤醒组长白耗 Token
+    const tDirect = addTask(rt.state, { title: 'MCP 直连卡', cwd: workDirA }, t0)
+    applyTaskUpdate(rt.state, tDirect.id, { status: 'doing' }, t0)
+    tDirect.autoDispatch = DIRECT_WORKER_AUTO_MARK
+    tDirect.updatedAt = new Date(t0).toISOString()
+
+    // 7) 父任务名下还有 doing 子卡在跑 → 正常跳过
     const t6 = addTask(rt.state, { title: '并行拆片父卡', cwd: workDirA }, t0)
     applyTaskUpdate(rt.state, t6.id, { status: 'doing' }, t0)
     t6.updatedAt = new Date(t0).toISOString()
@@ -140,18 +156,18 @@ test('v0.8.2 闲置 doing 卡片巡检：5 分钟无在跑任务合并提醒组�
     t7.workerRunState = 'running'
     t7.updatedAt = new Date(t0).toISOString()
 
-    // 7) t-8：在 repo-b，但 leadB 当前正忙（status='running'）→ 跳过不打断
+    // 8) repo-b 组长正忙 → 跳过不打断
     const t8 = addTask(rt.state, { title: 'B 仓闲置卡', cwd: workDirB }, t0)
     applyTaskUpdate(rt.state, t8.id, { status: 'doing' }, t0)
     t8.updatedAt = new Date(t0).toISOString()
     leadB.status = 'running'
 
-    // 还没满 5 分钟（4 分钟时）→ 不提醒
+    // 未满 5 分钟 → 跳过
     const early = await inspectIdleDoingCards(rt, { now: t0 + 4 * 60 * 1000 })
     assert.equal(early.nudged, 0)
     assert.equal(leadA.received.length, 0)
 
-    // 满 6 分钟 → 仅 t-1 与 t-2 合并成 1 条消息提醒 leadA；leadB 忙碌被跳过
+    // 满 6 分钟 → 仅异常的 t1 + t2 合并成 1 条消息提醒 leadA
     const run1 = await inspectIdleDoingCards(rt, { now: t0 + 6 * 60 * 1000 })
     assert.equal(run1.nudged, 2)
     assert.equal(run1.leadsNotified, 1)
@@ -160,39 +176,72 @@ test('v0.8.2 闲置 doing 卡片巡检：5 分钟无在跑任务合并提醒组�
     assert.equal(leadA.received.length, 1)
     assert.equal(leadB.received.length, 0)
     const msgText = leadA.received[0].content[0].text
-    assert.match(msgText, /【任务看板 · 闲置卡片巡检】/)
     assert.match(msgText, /修复超时后忘记移卡/)
     assert.match(msgText, /改完文档忘置 done/)
+    assert.doesNotMatch(msgText, /MCP 直连卡/)
     assert.doesNotMatch(msgText, /正在干活的卡片/)
     assert.doesNotMatch(msgText, /正在重试模型的卡片/)
     assert.doesNotMatch(msgText, /等待用户决策/)
     assert.doesNotMatch(msgText, /并行拆片父卡/)
 
-    // 冷却期内（1 分钟后）不重复刷屏
-    const cooldown = await inspectIdleDoingCards(rt, { now: t0 + 7 * 60 * 1000 })
-    assert.equal(cooldown.nudged, 0)
+    // 同一未变更状态不再重复提醒（省 Token，哪怕过了 1 小时也不刷屏）
+    const repeat = await inspectIdleDoingCards(rt, { now: t0 + 60 * 60 * 1000 })
+    assert.equal(repeat.nudged, 0)
     assert.equal(leadA.received.length, 1)
 
-    // 最多提醒 MAX_STALE_NUDGES_PER_VERSION (3) 次，超过上限后不再刷屏
-    for (let i = 2; i <= MAX_STALE_NUDGES_PER_VERSION; i += 1) {
-      const next = await inspectIdleDoingCards(rt, { now: t0 + (6 + (i - 1) * 6) * 60 * 1000 })
-      assert.equal(next.nudged, 2)
-    }
-    assert.equal(leadA.received.length, MAX_STALE_NUDGES_PER_VERSION)
-    const capped = await inspectIdleDoingCards(rt, { now: t0 + 60 * 60 * 1000 })
-    assert.equal(capped.nudged, 0)
-    assert.equal(leadA.received.length, MAX_STALE_NUDGES_PER_VERSION)
+    // 一旦卡片有新更新后再次静置超 5 分钟 → 重新允许单次提醒
+    t1.updatedAt = new Date(t0 + 61 * 60 * 1000).toISOString()
+    const afterUpdate = await inspectIdleDoingCards(rt, { now: t0 + 67 * 60 * 1000 })
+    assert.equal(afterUpdate.nudged, 1)
+    assert.deepEqual(afterUpdate.taskIds, [t1.id])
+    assert.equal(leadA.received.length, 2)
 
-    // 配置设为 0（关闭）时自动巡检不触发，但手动 force:true 仍可立即巡检
+    // 关闭自动巡检（0）后自动不触发，手动 force:true 仍可即时核查
     rt.state.config.staleCheckMinutes = 0
     leadB.status = 'idle'
-    const disabled = await inspectIdleDoingCards(rt, { now: t0 + 90 * 60 * 1000 })
-    assert.equal(disabled.nudged, 0)
-
+    assert.equal((await inspectIdleDoingCards(rt, { now: t0 + 90 * 60 * 1000 })).nudged, 0)
     const forced = await inspectIdleDoingCards(rt, { now: t0 + 90 * 60 * 1000, force: true, cwd: workDirB })
     assert.equal(forced.nudged, 1)
     assert.deepEqual(forced.taskIds, [t8.id])
     assert.equal(leadB.received.length, 1)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.8.3 未绑定 workerSessionId 但组长名下有在跑子 Agent 时不误报；自动巡检不冷启动离线组长', async () => {
+  let createCalled = 0
+  const runningChildId = 'sub-running-1'
+  const ctxExtras = {
+    subagents: {
+      listDescendants: async (parentId) => (parentId === 'lead-a' ? [{ id: runningChildId, name: 'slice-a' }] : []),
+    },
+    sessionController: {
+      create: async () => {
+        createCalled += 1
+        return { sessionId: 'cold-lead' }
+      },
+    },
+  }
+  const { root, workDirA, workDirB, rt, liveAgents, makeAgent, leadA } = createWatchdogRuntime(ctxExtras)
+  try {
+    const t0 = new Date(2026, 11, 12, 12, 0, 0, 0).getTime()
+    // repo-a：卡片未写 workerSessionId，但 lead-a 名下有 running 子 Agent → 正常跳过
+    makeAgent(runningChildId, workDirA, 'running')
+    const tUnbound = addTask(rt.state, { title: '未绑定子会话但实际在跑', cwd: workDirA }, t0)
+    applyTaskUpdate(rt.state, tUnbound.id, { status: 'doing' }, t0)
+    tUnbound.updatedAt = new Date(t0).toISOString()
+
+    // repo-b：组长离线（不在 liveAgents 里）→ 自动巡检绝不冷启动新组长会话
+    liveAgents.delete('lead-b')
+    const tOfflineLead = addTask(rt.state, { title: '离线组长遗留卡', cwd: workDirB }, t0)
+    applyTaskUpdate(rt.state, tOfflineLead.id, { status: 'doing' }, t0)
+    tOfflineLead.updatedAt = new Date(t0).toISOString()
+
+    const res = await inspectIdleDoingCards(rt, { now: t0 + 10 * 60 * 1000 })
+    assert.equal(res.nudged, 0)
+    assert.equal(leadA.received.length, 0)
+    assert.equal(createCalled, 0)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

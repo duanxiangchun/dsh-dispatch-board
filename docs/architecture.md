@@ -2851,3 +2851,9 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   ② **看板设置页接入（`lib/client.js`）**：
     - 「看板设置 → 调度与 Worker 执行」新增「闲置卡片巡检」阈值下拉（关闭 / 3 / 5 / 10 / 15 / 30 分钟）与「立即巡检」按钮。
   `package.json` 0.8.1 → 0.8.2（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.8.3（闲置卡片巡检省 Token 收紧：严格仅在异常卡片时单次触发组长）：
+  - 巡检扫描全程在宿主纯 JS 内存完成，**无异常卡片直接跳过、零模型调用、零 Token**；
+  - 同一未变更卡片状态（`updatedAt` 不变）最多提醒组长 **1 次**（`MAX_STALE_NUDGES_PER_VERSION = 1`），且与 `reconcileOrphanedDoingTasks` 的 `stuckAlertedSet` 去重，绝不重复提醒；
+  - 跳过 `direct-worker`（MCP 直连）卡片、跳过所属组长仍有在跑子 Agent 的未绑定 `workerSessionId` 卡片；自动巡检不冷启动离线组长（仅手动「立即巡检」允许唤醒离线组长）。
+  `package.json` 0.8.2 → 0.8.3（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
