@@ -5165,6 +5165,12 @@ test('v0.11.0 可视化 SOP 流程图编辑器：拖拽卡片、端口连线、�
   assert.equal(nodesWithClass(tree, 'tb-flow-canvas').length, 1, '默认展示流程图画布')
   assert.equal(nodesWithClass(tree, 'tb-flow-node').length, 4, '新建 SOP 预置 4 个节点卡片（触发→步骤→验证→失败）')
   assert.equal(nodesWithClass(tree, 'tb-flow-edge').length, 3, '预置 3 条 SVG 贝塞尔连线')
+  const flowSvg = nodesWithClass(tree, 'tb-flow-svg')[0]
+  assert.equal(flowSvg.props.preserveAspectRatio, 'none', 'v0.11.1 SVG 锁定 1:1 像素坐标不随宽屏缩放位移')
+  assert.equal(flowSvg.props.style.width, flowSvg.props.width + 'px')
+  assert.equal(flowSvg.props.style.height, flowSvg.props.height + 'px')
+  assert.equal(includesText(tree, '日常任务若命中适用场景'), false, 'v0.11.1 移除底部冗余提示句，避免挤压页脚')
+  assert.ok(clientSource.includes('.tb-subpage{display:flex;flex-direction:column;gap:12px;flex:1 1 auto;min-height:0;overflow-y:auto;padding-bottom:12px}'))
 
   // 填写 SOP 名称与当前选中触发节点正文，新增一个步骤节点，并用端口建立连线
   const titleInput = collect(tree).find((n) => n.type === 'input' && String(n.props.placeholder || '').includes('SOP 名称'))

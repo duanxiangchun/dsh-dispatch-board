@@ -2902,3 +2902,8 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
       - 工具栏支持一键新增 4 类节点、一键「自动排版」、以及在「流程图画布 / 表单视图」间自由切换；选中节点可在下方即时编辑标题、正文（支持贴图）与类型；
       - SOP 列表卡片同步渲染紧凑型流程链条预览条，扫一眼即看清完整节点流转。
   `package.json` 0.10.0 → 0.11.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.11.1（修复 SOP 流程图拖拽连线坐标错位与子页面底部遮挡）：
+  - 修复 `.tb-flow-svg` 在宽屏下受 `width:100%` 与默认 `preserveAspectRatio` 影响导致拖动节点时其余贝塞尔连线偏移/错位的问题：`<svg>` 改为 1:1 严格锁定 `stageW × stageH` 像素尺寸（`left:0;top:0` + `preserveAspectRatio="none"`），确保所有连线端点与节点端口像素级对齐；
+  - 修复独立子页面（`.tb-subpage`）缺少 `overflow-y:auto` 导致 SOP 编辑器「保存 / 取消」按钮溢出并遮挡底部页脚的问题，同时移除 SOP / 定时列表下方冗余提示文案，整体留白更清爽。
+  `package.json` 0.11.0 → 0.11.1（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
