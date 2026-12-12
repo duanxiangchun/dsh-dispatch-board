@@ -862,6 +862,7 @@ Content-Type: application/json
 | `update-schedule` | `{id, patch \| ...fields}` | `{schedule}` | **v0.8.0 / v0.8.1**：修改定时 SOP 的标题、执行流程（`steps`）、独立验证标准（`verify`）、失败策略（`onVerifyFail`）、补充备注（`note`）、周期、启用/暂停状态、防堆积开关或执行方式，自动重算 `nextRunAt` |
 | `delete-schedule` | `{id}` | `{deleted}` | **v0.8.0**：删除指定定时 SOP（不影响已经生成的历史任务卡） |
 | `run-schedule` | `{id}` | `{schedule, task, skipped?, reason?}` | **v0.8.0**：无视下次触发时间与暂停状态，立即按该 SOP 触发一次建卡/直连执行，并刷新 `lastRunAt` / `nextRunAt` / `runCount` |
+| `check-stale-cards` | `{cwd?}` | `{checked, idle, nudged, leadsNotified, taskIds, skippedBusyLeads}` | **v0.8.2**：立即巡检当前所有处于 `doing` 状态但没有在跑 worker / 在跑子卡 / 等待用户回复（`needsUser`）的闲置卡片，汇总提醒对应工作区组长核查实际进展并更新卡片状态 |
 
 ### 3.1.1 主会话 / 工作区组长端点（v0.2.0）
 
@@ -2840,3 +2841,13 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   ③ **定时 SOP 表单与卡片升级（`lib/client.js`）**：
     - 「定时 SOP」表单拆分为「执行流程（steps）」「独立验证标准（verify）」「验证不通过时（onVerifyFail）」三段清晰输入，卡片同步预览流程与验证摘要及失败策略徽章。
   `package.json` 0.8.0 → 0.8.1（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.8.2（闲置「进行中」卡片定时巡检 Watchdog + 组长自查移卡提醒）：
+  ① **闲置卡片自动巡检（`lib/index.js`）**：
+    - `config` 新增 `staleCheckMinutes`（默认 `5` 分钟，范围 `0..1440`，`0` = 关闭），通过 `set-config` 持久化；
+    - 新增 `inspectIdleDoingCards(rt, { now, force, cwd })` 并接入 `runTick()`：巡检所有 `status === 'doing'`、`needsUser !== true`、无活跃子卡、无在跑/重试中 Worker 且对应工作区组长空闲的卡片——若距离上次状态变更已超过 `staleCheckMinutes` 分钟（涵盖轮询卡、直聊卡、小活直办卡、定时 SOP 卡与子卡全部完结却忘移的父卡），自动把同工作区闲置卡片合并为一条「【任务看板 · 闲置卡片巡检】」消息提醒组长核查实际进展（该置 `done` 补移卡、未完继续派单、需确认改提问、已废则归档）；
+    - 内置防刷屏冷却机制：同一张未变更（`updatedAt` 不变）的卡片每隔一个巡检周期最多自动提醒 3 次，状态一旦变更自动清零；绝不打扰正在运行中的 Worker 或忙碌中的组长；
+    - 新增 `check-stale-cards` RPC 端点支持在设置页一键「立即巡检」。
+  ② **看板设置页接入（`lib/client.js`）**：
+    - 「看板设置 → 调度与 Worker 执行」新增「闲置卡片巡检」阈值下拉（关闭 / 3 / 5 / 10 / 15 / 30 分钟）与「立即巡检」按钮。
+  `package.json` 0.8.1 → 0.8.2（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
