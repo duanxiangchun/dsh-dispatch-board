@@ -900,9 +900,10 @@ test('BoardTab（窄栏）：只显示本工作区任务，.tb-lanes + 新建提
   assert.equal(nodesWithClass(tree, 'tb-lanes').length, 1, 'narrow uses .tb-lanes')
   assert.equal(nodesWithClass(tree, 'tb-board').length, 0, 'narrow must not render the four-column board')
 
-  // v0.3.8：顶部不再渲染轮询状态副标题，新建提示仍带工作区名
+  // v0.3.8 / v0.7.3：顶部不再渲染轮询状态副标题，新建区也不再渲染「加备注」按钮与下方说明文案
   assert.ok(!includesText(tree, '上次检查'), 'header polling status subtitle is removed')
-  assert.ok(includesText(tree, '（工作区：a）'), 'composer hint must name the current workspace')
+  assert.ok(!includesText(tree, '加进「待开始」后由主 Agent 自动接手'), 'v0.7.3: composer auto-hint removed')
+  assert.ok(!buttonTexts(tree).includes('加备注'), 'v0.7.3: composer add-note button removed')
   assert.equal(nodesWithClass(tree, 'tb-notice').length, 0, 'known workspace must not show the unknown notice')
 
   const columns = nodesWithClass(tree, 'tb-col')
@@ -977,13 +978,14 @@ test('BoardTab（窄栏）：只显示本工作区任务，.tb-lanes + 新建提
   assert.equal(instance.cleanups.length, 2)
 })
 
-test('BoardTab（窄栏）：顶部不再渲染轮询状态副标题，新建提示照常显示当前工作区', async () => {
+test('BoardTab（窄栏）：顶部不再渲染轮询状态副标题，新建区也不再渲染加备注与说明文案', async () => {
   const harness = createHarness({ snapshot: makeSnapshot() })
   const { tree } = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
 
   assert.ok(!includesText(tree, '每 15s 轮询'))
   assert.ok(!includesText(tree, '上次检查'))
-  assert.ok(includesText(tree, '（工作区：a）'))
+  assert.ok(!includesText(tree, '加进「待开始」后由主 Agent 自动接手'))
+  assert.ok(!buttonTexts(tree).includes('加备注'))
 })
 
 test('卡片精简（t-33）：只渲染标题 + 操作按钮，等高样式类/CSS 齐备，行内编辑不改高度', async () => {
@@ -1113,7 +1115,7 @@ test('BoardTab（宽栏）：fullscreen 时用 .tb-board 四列，页脚含 boar
   assert.equal(dispatchSelect.props.value, 'workspace-lead', 'default dispatch mode is workspace-lead')
   assert.ok(includesText(dispatchSelect, '工作区组长（推荐）'))
   assert.ok(!includesText(expanded, '派发给'), 'the old per-session dispatch-target selector must be gone')
-  assert.ok(includesText(expanded, '加进「待开始」后由主 Agent 自动接手'), 'composer shows the auto hint')
+  assert.ok(!includesText(expanded, '加进「待开始」后由主 Agent 自动接手'), 'v0.7.3: composer auto-hint removed')
 })
 
 test('BoardTab：工作区未知（无 sessionId / 历史会话）时给说明条并显示空看板', async () => {
@@ -1167,28 +1169,10 @@ test('BoardTab：当前会话有 cwd 时新建提示写工作区名，否则退�
   const BoardTab = harness.componentOf('sidebar.right.pane.tab')
 
   const matched = await renderNarrow(BoardTab, { sessionId: 'session-abc' })
-  const matchedHint = nodesWithClass(matched.tree, 'tb-hint')
-  assert.equal(matchedHint.length, 1, 'composer must render exactly one hint')
-  assert.ok(includesText(matchedHint[0], '工作区：日常问答'), 'hint should name the current workspace')
-  assert.ok(includesText(matchedHint[0], '任务会回到本对话执行'))
-
-  const unmatched = await renderNarrow(BoardTab, { sessionId: 'session-missing' })
-  const unmatchedHint = nodesWithClass(unmatched.tree, 'tb-hint')
-  assert.equal(unmatchedHint.length, 1)
-  assert.ok(includesText(unmatchedHint[0], '你只管加任务和看结论'), 'unknown session keeps the generic hint')
-  assert.ok(!includesText(unmatchedHint[0], '工作区：'))
-
-  const noSession = await renderNarrow(BoardTab)
-  assert.ok(includesText(nodesWithClass(noSession.tree, 'tb-hint')[0], '你只管加任务和看结论'))
-
-  // 会话匹配但 cwd 为空 → 通用提示
-  const noCwdSnapshot = makeSnapshot({
-    workspaces: [],
-    agents: [{ sessionId: 'session-abc', status: 'running', cwd: '' }],
-  })
-  const noCwdHarness = createHarness({ snapshot: noCwdSnapshot })
-  const noCwd = await renderNarrow(noCwdHarness.componentOf('sidebar.right.pane.tab'), { sessionId: 'session-abc' })
-  assert.ok(includesText(nodesWithClass(noCwd.tree, 'tb-hint')[0], '你只管加任务和看结论'))
+  // v0.7.3：新建区移除「加备注」和下方说明文案（仅上传中才展示 .tb-composer-meta）
+  assert.equal(nodesWithClass(matched.tree, 'tb-hint').length, 0, 'v0.7.3: composer hint removed')
+  assert.ok(!buttonTexts(matched.tree).includes('加备注'))
+  assert.equal(typeof composerInput(matched.tree).props.onPaste, 'function', 'main composer input accepts pasted images')
 })
 
 /* ══════════════════════════════════════════════════════════════
@@ -1690,9 +1674,10 @@ test('PlatformBoard：页面结构、按钮与页脚/预设 banner', async () =>
   const { tree } = await renderComponent(harness.componentOf('main'), {})
 
   const labels = buttonTexts(tree)
-  for (const label of ['立即刷新', '暂停轮询', '一键归档已完成', '添加到待开始', '加备注']) {
+  for (const label of ['立即刷新', '暂停轮询', '一键归档已完成', '添加到待开始']) {
     assert.ok(labels.includes(label), 'missing platform control: ' + label)
   }
+  assert.ok(!labels.includes('加备注'), 'v0.7.3: add-note button removed from platform composer')
   assert.ok(!labels.includes('同步模式预设'))
 
   // 页脚：数据文件路径 + 版本（平台页始终是宽布局）
@@ -3411,34 +3396,29 @@ async function settleAsync(times = 4) {
   for (let i = 0; i < times; i += 1) await new Promise((resolve) => setImmediate(resolve))
 }
 
+// v0.7.3：图片粘贴直接挂在主输入框上，不再需要点「加备注」展开 textarea。
 function noteTextarea(tree) {
-  return collect(tree).find((node) => node.type === 'textarea' && hasClass(node, 'tb-textarea')) || null
+  return composerInput(tree)
 }
 
-async function openNoteEditor(instance, tree) {
-  const addNote = buttons(tree).find((node) => textOf(node).trim() === '加备注')
-  assert.ok(addNote, '加备注 button must render')
-  addNote.props.onClick()
-  return instance.run()
+async function openNoteEditor(_instance, tree) {
+  return tree
 }
 
-test('BoardTab：备注粘贴图片 → 上传 → 短引用 + 缩略图；删除 / 提交都只动引用', async () => {
+test('BoardTab：主输入框粘贴图片 → 上传 → 短引用 + 缩略图；删除 / 提交都只动引用', async () => {
   const snapshot = makeSnapshot()
   const harness = createHarness({ snapshot, rpc: attachmentRpc(snapshot) })
   const rendered = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
   let tree = await openNoteEditor(rendered.instance, rendered.tree)
   let textarea = noteTextarea(tree)
-  assert.ok(textarea, 'note textarea must render')
-  assert.equal(typeof textarea.props.onPaste, 'function', 'note textarea must listen for paste')
+  assert.ok(textarea, 'main composer input must render')
+  assert.equal(typeof textarea.props.onPaste, 'function', 'main composer input must listen for paste')
 
   const first = clipboardEvent([fakeImageFile()])
   assert.equal(textarea.props.onPaste(first.event), true)
   assert.equal(first.state.prevented, true, 'image paste must prevent the default text insert')
   await settleAsync()
   tree = await rendered.instance.run()
-  textarea = noteTextarea(tree)
-  assert.ok(textarea.props.value.includes('![image](attachment://' + ATTACHMENT_ID + ')'), 'short ref must be inserted')
-  assert.equal(textarea.props.value.includes('base64'), false, 'note never stores base64')
   const thumbs = nodesWithClass(tree, 'tb-attach-thumb')
   assert.equal(thumbs.length, 1, 'pending image thumbnail must render')
   assert.equal(thumbs[0].props.src, ATTACHMENT_DATA_URL)
@@ -3452,10 +3432,9 @@ test('BoardTab：备注粘贴图片 → 上传 → 短引用 + 缩略图；删�
   assert.ok(remove, 'remove button must render')
   remove.props.onClick()
   tree = await rendered.instance.run()
-  assert.equal(noteTextarea(tree).props.value.includes('attachment://'), false)
   assert.equal(nodesWithClass(tree, 'tb-attach-thumb').length, 0)
 
-  // 再贴一次并提交：add-task 只带短引用。
+  // 再贴一次并提交：add-task 只带短引用（绝不带 base64）。
   noteTextarea(tree).props.onPaste(clipboardEvent([fakeImageFile()]).event)
   await settleAsync()
   tree = await rendered.instance.run()
@@ -3468,6 +3447,7 @@ test('BoardTab：备注粘贴图片 → 上传 → 短引用 + 缩略图；删�
   const addCall = harness.rpcCalls.find((call) => call.endpoint === 'add-task')
   assert.ok(addCall, 'submit must call add-task')
   assert.equal(addCall.payload.note, '![image](attachment://' + ATTACHMENT_ID + ')')
+  assert.equal(addCall.payload.note.includes('base64'), false, 'note never stores base64')
   assert.equal(String(addCall.payload.note).includes('data:image'), false)
 })
 
@@ -3519,7 +3499,6 @@ test('PlatformBoard：备注粘贴图片同样可用，提交仍带必选工作�
   assert.equal(paste.state.prevented, true)
   await settleAsync()
   tree = await rendered.instance.run()
-  assert.ok(noteTextarea(tree).props.value.includes('![image](attachment://' + ATTACHMENT_ID + ')'))
   assert.equal(nodesWithClass(tree, 'tb-attach-thumb').length, 1)
 
   composerInput(tree).props.onChange({ target: { value: '平台贴图任务' } })
@@ -3628,7 +3607,6 @@ test('BoardTab：粘贴前按 file.size 预检 5 MB，超限图片不发请求�
   tree = await rendered.instance.run()
   assert.equal(countCalls(harness, 'upload-attachment'), 1)
   assert.equal(nodesWithClass(tree, 'tb-attach-thumb').length, 1)
-  assert.ok(noteTextarea(tree).props.value.includes('attachment://' + ATTACHMENT_ID))
 })
 
 test('BoardTab：上传是计数——Enter / 提交按钮在上传中都不提交，连续粘贴不会提前解除禁用', async () => {
@@ -3689,28 +3667,46 @@ test('BoardTab：上传是计数——Enter / 提交按钮在上传中都不提�
 
 test('BoardTab：提交前统计 note 附件引用，超过 8 个给具体提示而不是通用「请求不合法」', async () => {
   const snapshot = makeSnapshot()
-  const harness = createHarness({ snapshot, rpc: attachmentRpc(snapshot) })
+  let seq = 0
+  const baseRpc = attachmentRpc(snapshot)
+  const rpc = (channel, endpoint, payload) => {
+    if (endpoint === 'upload-attachment') {
+      seq += 1
+      const id = '11111111-2222-4333-8444-5555555555' + String(seq).padStart(2, '0')
+      return Promise.resolve({
+        ok: true,
+        value: { id, ref: 'attachment://' + id, mime: 'image/png', size: 8, name: 'img-' + seq + '.png' },
+      })
+    }
+    return baseRpc(channel, endpoint, payload)
+  }
+  const harness = createHarness({ snapshot, rpc })
   const rendered = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
-  let tree = await openNoteEditor(rendered.instance, rendered.tree)
+  let tree = rendered.tree
   composerInput(tree).props.onChange({ target: { value: '引用超限的任务' } })
   tree = await rendered.instance.run()
 
-  noteTextarea(tree).props.onChange({ target: { value: noteWithRefs(9) } })
-  tree = await rendered.instance.run()
+  // 分 3 批共粘贴 9 张不同图片
+  for (let b = 0; b < 3; b += 1) {
+    composerInput(tree).props.onPaste(clipboardEvent([fakeImageFile(), fakeImageFile(), fakeImageFile()]).event)
+    await settleAsync()
+    tree = await rendered.instance.run()
+  }
+  assert.equal(nodesWithClass(tree, 'tb-attach-thumb').length, 9)
   submitButton(tree).props.onClick()
   await settleAsync()
   tree = await rendered.instance.run()
   assert.equal(countCalls(harness, 'add-task'), 0, 'over-limit note must not be sent')
   assert.ok(includesText(tree, '一条任务最多 8 个图片附件（当前 9 个）'), 'specific over-limit hint must render')
 
-  // 降到 8 个即恢复提交
-  noteTextarea(tree).props.onChange({ target: { value: noteWithRefs(8) } })
+  // 删掉 1 张降到 8 个即恢复提交
+  nodesWithClass(tree, 'tb-attach-remove')[0].props.onClick()
   tree = await rendered.instance.run()
+  assert.equal(nodesWithClass(tree, 'tb-attach-thumb').length, 8)
   submitButton(tree).props.onClick()
   await settleAsync()
   const addCall = harness.rpcCalls.find((call) => call.endpoint === 'add-task')
   assert.ok(addCall, 'note with 8 refs must be submitted')
-  assert.equal(addCall.payload.note, noteWithRefs(8))
 })
 
 test('Detail：附件缓存上限 8 条，淘汰最旧的就绪项且不吞刚加载的一张', async () => {
@@ -3854,7 +3850,6 @@ test('BoardTab：同批上传单项失败（读取 / 上传）不丢已成功的
 
   assert.equal(countCalls(harness, 'upload-attachment'), 2, 'the unreadable file never reaches upload; the other two do')
   assert.equal(nodesWithClass(tree, 'tb-attach-thumb').length, 1, 'the successful upload must survive the batch')
-  assert.ok(noteTextarea(tree).props.value.includes('attachment://' + ATTACHMENT_ID), 'successful short ref must stay in the note')
   assert.ok(includesText(tree, '图片解析失败'), 'the concrete upload error is surfaced')
 })
 
@@ -4695,36 +4690,17 @@ test('v0.3.6 设置按钮与面板：点击「设置」展开归档保留分钟�
   assert.deepEqual(Object.assign({}, allConfigCalls[1].payload), { archiveRetentionMinutes: 45 })
 })
 
-test('v0.4.0 前置依赖 UI：新建可填 dependsOn，详情浮层展示前置依赖进度并支持点击跳转前置任务', async () => {
+test('v0.4.0 前置依赖 UI：详情浮层展示前置依赖进度并支持点击跳转前置任务', async () => {
   const snapshot = makeSnapshot()
   snapshot.tasks[3].dependsOn = ['t-1']
   const harness = createHarness({ snapshot, sessionCwd: WS_A })
   const { tree, instance } = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
 
-  // 1) 展开「加备注」后可填写前置依赖并随 add-task 提交
-  const addNoteBtn = buttons(tree).find((node) => textOf(node).trim() === '加备注')
-  assert.ok(addNoteBtn)
-  addNoteBtn.props.onClick()
-  let next = await instance.run()
-  const titleInput = collect(next).find((n) => n.type === 'input' && n.props['aria-label'] === '添加任务')
-  const depInput = collect(next).find((n) => n.type === 'input' && String(n.props['aria-label'] || '').includes('前置依赖'))
-  assert.ok(titleInput && depInput, '展开备注区后应渲染前置依赖输入框')
-  titleInput.props.onChange({ target: { value: '带前置依赖的新任务' } })
-  depInput.props.onChange({ target: { value: 't-1, t-2' } })
-  next = await instance.run()
-  const submitBtn = buttons(next).find((node) => textOf(node).trim() === '添加到待开始')
-  submitBtn.props.onClick()
-  await settle()
-  const addCall = harness.rpcCalls.find((call) => call.endpoint === 'add-task')
-  assert.ok(addCall)
-  assert.equal(addCall.payload.dependsOn, 't-1, t-2')
-
-  // 2) 点开带 dependsOn=['t-1'] 的 t-2 详情，渲染「前置依赖（0/1 已满足）」，点击条目跳到 t-1 详情
-  next = await instance.run()
-  const card2Title = nodesWithClass(next, 'tb-card-titlebtn').find((n) => textOf(n).includes('打通宿主 RPC'))
+  // 点开带 dependsOn=['t-1'] 的 t-2 详情，渲染「前置依赖（0/1 已满足）」，点击条目跳到 t-1 详情
+  const card2Title = nodesWithClass(tree, 'tb-card-titlebtn').find((n) => textOf(n).includes('打通宿主 RPC'))
   assert.ok(card2Title)
   card2Title.props.onClick()
-  next = await instance.run()
+  let next = await instance.run()
   let box = detailBox(next)
   assert.ok(textOf(box).includes('前置依赖（0/1 已满足）'))
   const depSection = nodesWithClass(box, 'tb-detail-depends')[0]
