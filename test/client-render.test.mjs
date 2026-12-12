@@ -3004,114 +3004,33 @@ test('组长条纯函数：状态点 / 标题尾 8 / 主会话行 / 工作区行
   assert.equal(missing[0].cwd, WS_B)
 })
 
-test('BoardTab 组长条：未绑定主会话 + 绑定按钮 → bind-main-session{当前会话 id}', async () => {
-  const harness = createHarness({ snapshot: makeSnapshot() })
-  const rendered = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
-
-  assert.ok(leadBar(rendered.tree), '两块看板共用的组长条必须渲染')
-  assert.ok(leadBarText(rendered.tree).includes('未绑定主会话'))
-  assert.ok(leadBarText(rendered.tree).includes('把当前对话设为主会话'))
-
-  const bind = buttonByText(leadBar(rendered.tree), '把当前对话设为主会话')
-  assert.ok(bind, 'bind button must render')
-  assert.equal(bind.props.disabled, false)
-
-  bind.props.onClick()
-  await settle()
-  assert.deepEqual(rpcPayload(harness, 'bind-main-session'), { sessionId: SESSION_A })
-  const after = await rendered.instance.run()
-  assert.ok(
-    nodesWithClass(after, 'tb-banner').some((node) => includesText(node, '已把当前对话设为主会话')),
-    'binding success must show an ok banner',
-  )
-  // 绑定成功后重新拉 snapshot
-  assert.ok(countCalls(harness, 'snapshot') >= 2)
-})
-
-test('BoardTab 组长条：bind-main-session 失败时顶部错误条，不崩', async () => {
-  const harness = createHarness({
-    rpc: (channel, endpoint, payload) => {
-      if (endpoint === 'session-info') {
-        return Promise.resolve({ ok: true, value: { sessionId: payload && payload.sessionId, cwd: null } })
-      }
-      if (endpoint === 'bind-main-session') {
-        return Promise.resolve({ ok: false, error: { code: 'bad-request', message: 'sessionId required' } })
-      }
-      return Promise.resolve({ ok: true, value: makeSnapshot() })
-    },
-  })
-  const rendered = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
-  const bind = buttonByText(leadBar(rendered.tree), '把当前对话设为主会话')
-  assert.ok(bind)
-  assert.doesNotThrow(() => bind.props.onClick())
-  await settle()
-  const after = await rendered.instance.run()
-  const banners = nodesWithClass(after, 'tb-banner')
-  assert.ok(
-    banners.some((node) => node.props['data-tone'] === 'error' && includesText(node, '请求不合法')),
-    'failed lead RPC must surface an error banner',
-  )
-  assert.ok(leadBar(after), 'lead bar still renders after the failed RPC')
-})
-
-test('BoardTab 组长条：拿不到当前会话 id（历史会话）时绑定按钮禁用并提示', async () => {
-  const harness = createHarness({ snapshot: makeSnapshot() })
-  const { tree } = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'))
-
-  const bind = buttonByText(leadBar(tree), '把当前对话设为主会话')
-  assert.ok(bind, 'bind button must still render')
-  assert.equal(bind.props.disabled, true, 'no session id means the bind button is disabled')
-  assert.match(String(bind.props.title), /拿不到当前会话 id/)
-  assert.ok(leadBarText(tree).includes('拿不到当前会话 id'), 'disabled hint must be visible')
-  assert.equal(countCalls(harness, 'bind-main-session'), 0)
-})
-
-test('BoardTab 组长条：已绑定主会话 → 标题尾 8 + 在线点 + 打开/换绑/解除绑定', async () => {
+test('v0.7.4 BoardTab 组长条：不再渲染「主会话」控件，工作区组长内嵌进标题行省出一整行空间', async () => {
   const harness = createHarness({ snapshot: makeSnapshot({ leads: leadsFixture() }) })
   const rendered = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
 
-  const barText = leadBarText(rendered.tree)
-  assert.ok(barText.includes('主会话 · ' + MAIN_SESSION_TITLE.slice(-8)), 'main title tail must render: ' + barText)
-  const mainCell = leadCell(rendered.tree, 'main', '主会话')
-  assert.ok(mainCell, 'main led cell must render')
-  const mainDot = collect(mainCell).find((node) => hasClass(node, 'tb-lead-dot'))
-  assert.ok(mainDot)
-  assert.equal(mainDot.props['data-status'], 'online')
-  assert.ok(includesText(mainCell, '在线'))
-
-  // 打开：走 uiWorkspace.openSession(主会话 id)
-  let next = await clickAndRun(rendered.instance, mainCell, '打开')
-  assert.deepEqual(harness.openSessionCalls, [MAIN_SESSION])
-
-  // 换绑：再用当前会话 id 绑一次
-  const rebindCell = leadCell(next, 'main', '主会话')
-  await clickAndRun(rendered.instance, rebindCell, '换绑')
-  assert.deepEqual(rpcPayload(harness, 'bind-main-session'), { sessionId: SESSION_A })
-
-  // 解除绑定：clear-main-session {}
-  const clearCell = leadCell(await rendered.instance.run(), 'main', '主会话')
-  await clickAndRun(rendered.instance, clearCell, '解除绑定')
-  assert.deepEqual(rpcPayload(harness, 'clear-main-session'), {})
+  const bar = leadBar(rendered.tree)
+  assert.ok(bar, '有本工作区任务时应渲染工作区组长状态')
+  assert.ok(hasClass(bar, 'tb-leads-inline'), '右栏看板组长条以 inline 胶囊嵌进标题行')
+  assert.equal(nodesWithClass(rendered.tree, 'tb-lead-main').length, 0, 'v0.7.4：不再渲染主会话单元格')
+  assert.ok(!includesText(rendered.tree, '主会话'))
+  assert.ok(!includesText(rendered.tree, '把当前对话设为主会话'))
+  assert.ok(leadBarText(rendered.tree).includes('组长 · 工作区 A'))
 })
 
-test('BoardTab 组长条：主会话/工作区组长被归档 → 已归档状态 + 可重建组长', async () => {
+test('BoardTab 组长条：工作区组长被归档 → 已归档状态 + 可重建组长', async () => {
   const leads = leadsFixture()
-  leads.main = { ...leads.main, archived: true }
   leads.workspaces = leads.workspaces.map((row) => (row.key === 'w1' ? { ...row, archived: true } : row))
   const harness = createHarness({ snapshot: makeSnapshot({ leads }) })
   const rendered = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
 
   const barText = leadBarText(rendered.tree)
-  assert.ok(barText.includes('已归档'), 'archived main/lead must render the archived state: ' + barText)
-
-  const mainCell = leadCell(rendered.tree, 'main', '主会话')
-  assert.ok(mainCell, 'main lead cell must render')
-  const mainDot = collect(mainCell).find((node) => hasClass(node, 'tb-lead-dot'))
-  assert.equal(mainDot.props['data-status'], 'archived')
-  assert.ok(includesText(mainCell, '已归档'))
+  assert.ok(barText.includes('已归档'), 'archived workspace lead must render the archived state: ' + barText)
+  assert.equal(nodesWithClass(rendered.tree, 'tb-lead-main').length, 0)
 
   const leadCellA = leadCell(rendered.tree, 'ws', '工作区 A')
   assert.ok(leadCellA, 'archived workspace lead cell must render')
+  const dot = collect(leadCellA).find((node) => hasClass(node, 'tb-lead-dot'))
+  assert.equal(dot.props['data-status'], 'archived')
   await clickAndRun(rendered.instance, leadCellA, '创建组长')
   assert.deepEqual(rpcPayload(harness, 'ensure-workspace-lead'), { cwd: WS_A })
 })
@@ -3151,7 +3070,7 @@ test('BoardTab 组长条：当前工作区没有组长 → 创建组长 → ensu
   )
 })
 
-test('PlatformBoard 组长条：列出全部工作区组长（含忙/离线），主会话打开走 openSession', async () => {
+test('PlatformBoard 组长条：列出全部工作区组长（含忙/离线），不显示主会话，点击打开走 openSession', async () => {
   const harness = createHarness({ snapshot: makeSnapshot({ leads: leadsFixture() }) })
   const rendered = await renderComponent(harness.componentOf('main'), {})
 
@@ -3162,37 +3081,17 @@ test('PlatformBoard 组长条：列出全部工作区组长（含忙/离线）�
   assert.ok(barText.includes('在线'))
   assert.ok(barText.includes('忙'))
   assert.ok(barText.includes('离线'))
+  assert.equal(nodesWithClass(rendered.tree, 'tb-lead-main').length, 0, 'v0.7.4：平台看板不再渲染主会话')
 
-  const mainCell = leadCell(rendered.tree, 'main', '主会话')
-  await clickAndRun(rendered.instance, mainCell, '打开')
-  assert.deepEqual(harness.openSessionCalls, [MAIN_SESSION])
-
-  // 根作用域的平台页没有 session 绑定（还没渲染过会话 header）→ 换绑禁用
-  const rebind = buttonByText(mainCell, '换绑')
-  assert.ok(rebind)
-  assert.equal(rebind.props.disabled, true)
+  const leadCellB = leadCell(rendered.tree, 'ws', '工作区 B')
+  await clickAndRun(rendered.instance, leadCellB, '打开')
+  assert.deepEqual(harness.openSessionCalls, [LEAD_B])
 })
 
-test('PlatformBoard 组长条：先渲染过会话 header 后，绑定按钮可用并带当前会话 id', async () => {
-  const harness = createHarness({ snapshot: makeSnapshot() })
-  // 会话 header 会记录「最近渲染过的对话 id」（根作用域的 main 页拿不到 session 绑定）
-  await renderComponent(harness.componentOf('conversation.session.header.actions'), { sessionId: SESSION_A })
-  const rendered = await renderComponent(harness.componentOf('main'), {})
-
-  const bind = buttonByText(leadBar(rendered.tree), '把当前对话设为主会话')
-  assert.ok(bind, 'bind button must render')
-  assert.equal(bind.props.disabled, false, 'known current session id enables binding')
-  bind.props.onClick()
-  await settle()
-  assert.deepEqual(rpcPayload(harness, 'bind-main-session'), { sessionId: SESSION_A })
-})
-
-test('PlatformBoard 组长条：没有 leads.workspaces 时不显示「创建组长」（完整看板只列已有组长）', async () => {
+test('PlatformBoard 组长条：没有 leads.workspaces 时整条不渲染（无占位浪费）', async () => {
   const harness = createHarness({ snapshot: makeSnapshot() })
   const rendered = await renderComponent(harness.componentOf('main'), {})
-  assert.ok(leadBar(rendered.tree))
-  assert.equal(buttonByText(leadBar(rendered.tree), '创建组长'), null)
-  assert.ok(!leadBarText(rendered.tree).includes('组长 · '))
+  assert.equal(leadBar(rendered.tree), null, '无工作区组长时整条 LeadBar 不渲染')
 })
 
 test('任务卡片 / 详情：卡片只留标题 + 操作按钮，组长与执行者移到详情浮层', async () => {
@@ -3246,9 +3145,9 @@ test('组长条：leads 变化不 bump revision 也要在轮询后更新（运�
     },
   })
   const rendered = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
-  assert.ok(leadBarText(rendered.tree).includes('未绑定主会话'))
+  assert.ok(leadBarText(rendered.tree).includes('未创建'))
 
-  // revision 不变，只改运行时 leads（Host 的组长启停 / 绑主会话不会 bump revision）
+  // revision 不变，只改运行时 leads（Host 的组长启停不会 bump revision）
   current = makeSnapshot({ revision: 1, leads: leadsFixture() })
   assert.equal(current.revision, 1)
   assert.equal(typeof harness.intervals[0].fn, 'function')
@@ -3256,7 +3155,7 @@ test('组长条：leads 变化不 bump revision 也要在轮询后更新（运�
   await settle()
   const updated = await rendered.instance.run()
   assert.ok(
-    leadBarText(updated).includes('主会话 · ' + MAIN_SESSION_TITLE.slice(-8)),
+    leadBarText(updated).includes('组长 · 工作区 A') && leadBarText(updated).includes('在线'),
     'runtime leads change must repaint the lead bar without a revision bump',
   )
 })
