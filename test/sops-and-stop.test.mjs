@@ -13,16 +13,20 @@ import {
   applySopUpdate,
   applyTaskUpdate,
   buildDispatchText,
+  buildDefaultSopGraph,
   buildSnapshot,
   collectSessionModels,
   commitBoard,
+  compileSopGraphToFields,
   createEmptyBoard,
   deleteSop,
   executeScheduleOnce,
   handleMcpRpcMessage,
   listMatchingSops,
   loadBoardFromDisk,
+  normalizeSopGraph,
   registerTools,
+  sopBrief,
   stopTaskWorker,
 } from '../lib/index.js'
 
@@ -261,6 +265,92 @@ test('v0.10.0 一键停止在跑 Worker（stopTaskWorker）+ 详情实时模型�
     })
     assert.equal(mcpDel.result.isError, false)
     assert.equal(rt.state.sops.length, 0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.11.0 SOP 流程图（normalizeSopGraph / buildDefaultSopGraph / compileSopGraphToFields / 落盘与省 Token）', () => {
+  const { root, workDirA, boardFile, rt } = createRuntime()
+  try {
+    // 1) normalizeSopGraph：裁剪越界坐标、过滤自环/重复/悬空边
+    const norm = normalizeSopGraph({
+      nodes: [
+        { id: 'n1', kind: 'trigger', title: '触发', body: 'API 502', x: -50, y: 99999 },
+        { id: 'n2', kind: 'step', title: '查日志', body: 'tail -n 100 app.log', x: 260, y: 60 },
+        { id: 'n3', kind: 'verify', title: '健康检查', body: 'curl /healthz == 200', x: 520, y: 60 },
+      ],
+      edges: [
+        { id: 'e1', from: 'n1', to: 'n2', label: '' },
+        { id: 'e-dup', from: 'n1', to: 'n2', label: '重复边' },
+        { id: 'e-self', from: 'n2', to: 'n2', label: '自环' },
+        { id: 'e-ghost', from: 'n2', to: 'n-missing', label: '悬空' },
+        { id: 'e2', from: 'n2', to: 'n3', label: '通过' },
+      ],
+    })
+    assert.equal(norm.nodes.length, 3)
+    assert.equal(norm.nodes[0].x, 0)
+    assert.equal(norm.nodes[0].y, 4000)
+    assert.equal(norm.edges.length, 2)
+
+    // 2) compileSopGraphToFields：按拓扑顺序编译回 when / steps / verify 并保留分支标签
+    const compiled = compileSopGraphToFields({
+      nodes: [
+        { id: 'v', kind: 'verify', title: '独立验证', body: 'node --test 全绿', x: 500, y: 50 },
+        { id: 's2', kind: 'step', title: '步骤 2', body: '跑单测', x: 300, y: 50 },
+        { id: 't', kind: 'trigger', title: '触发条件', body: '发版前验收', x: 30, y: 50 },
+        { id: 's1', kind: 'step', title: '检查版本', body: '确认 package.json 已升版', x: 160, y: 50 },
+        { id: 'f', kind: 'fail', title: '失败处理', body: '立刻停止发版并通知用户', x: 500, y: 200 },
+      ],
+      edges: [
+        { id: 'e1', from: 't', to: 's1', label: '' },
+        { id: 'e2', from: 's1', to: 's2', label: '' },
+        { id: 'e3', from: 's2', to: 'v', label: '' },
+        { id: 'e4', from: 'v', to: 'f', label: '不通过' },
+      ],
+    })
+    assert.equal(compiled.when, '发版前验收')
+    assert.equal(compiled.steps, '1. 检查版本：确认 package.json 已升版\n2. 跑单测')
+    assert.match(compiled.verify, /node --test 全绿（分支：不通过 → 失败处理）/)
+    assert.match(compiled.verify, /失败处理：立刻停止发版并通知用户/)
+
+    // 3) addSop 带 graph 自动编译并持久化；sopBrief 不带 graph 坐标省 Token
+    const created = addSop(rt.state, {
+      title: '可视化发版流程',
+      cwd: workDirA,
+      graph: {
+        nodes: [
+          { id: 'n-t', kind: 'trigger', title: '触发条件', body: '准备发版', x: 32, y: 52 },
+          { id: 'n-s', kind: 'step', title: '构建', body: 'npm run build', x: 268, y: 52 },
+          { id: 'n-v', kind: 'verify', title: '独立验证', body: '产物完整且测试全绿', x: 508, y: 52 },
+        ],
+        edges: [
+          { id: 'e1', from: 'n-t', to: 'n-s', label: '' },
+          { id: 'e2', from: 'n-s', to: 'n-v', label: '' },
+        ],
+      },
+    })
+    assert.equal(created.when, '准备发版')
+    assert.equal(created.steps, '1. 构建：npm run build')
+    assert.equal(created.verify, '产物完整且测试全绿')
+    assert.equal(created.graph.nodes.length, 3)
+
+    // sopBrief（给 LLM 工具输出）绝不含 graph 像素坐标
+    const brief = sopBrief(created)
+    assert.equal('graph' in brief, false)
+
+    // 落盘重读保留 graph + buildSnapshot 返回克隆 graph
+    commitBoard(rt.state, boardFile)
+    const reloaded = loadBoardFromDisk(boardFile)
+    assert.equal(reloaded.state.sops[0].graph.nodes.length, 3)
+    assert.equal(buildSnapshot(rt).sops[0].graph.edges.length, 2)
+
+    // 4) 纯文本更新（表单模式 / 模型工具）自动失效旧 graph 缓存，避免画布过时
+    applySopUpdate(rt.state, created.id, { steps: '1. 新纯文本步骤' })
+    assert.equal(created.graph, null)
+    const rebuilt = buildDefaultSopGraph(created)
+    assert.ok(rebuilt.nodes.some((n) => n.kind === 'step' && n.title === '新纯文本步骤'))
+    assert.ok(rebuilt.edges.some((e) => e.label === '不通过'))
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

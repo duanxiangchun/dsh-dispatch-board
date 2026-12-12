@@ -5118,3 +5118,97 @@ test('v0.8.0 独立「设置」页与独立「定时 SOP」页：切页时不再
   tree = await rendered.instance.run()
   assert.equal(nodesWithClass(tree, 'tb-schedule-card').length, 0)
 })
+
+test('v0.11.0 可视化 SOP 流程图编辑器：拖拽卡片、端口连线、分支标签、表单双向同步与列表迷你流预览', async () => {
+  const sopsState = []
+  const buildSnap = () =>
+    runningSnapshot({
+      sops: sopsState.map((item) => ({
+        ...item,
+        graph: item.graph
+          ? { nodes: item.graph.nodes.map((n) => ({ ...n })), edges: item.graph.edges.map((e) => ({ ...e })) }
+          : null,
+      })),
+    })
+  const harness = createHarness({
+    sessionCwd: WS_A,
+    rpc: (_ch, endpoint, payload) => {
+      if (endpoint === 'session-info') return Promise.resolve({ ok: true, value: { sessionId: payload.sessionId, cwd: WS_A } })
+      if (endpoint === 'snapshot') return Promise.resolve({ ok: true, value: buildSnap() })
+      if (endpoint === 'add-sop') {
+        const created = {
+          id: 'sop-' + (sopsState.length + 1),
+          title: payload.title,
+          when: payload.when || '',
+          steps: payload.steps || '',
+          verify: payload.verify || '',
+          onVerifyFail: payload.onVerifyFail || 'needs-user',
+          cwd: payload.global ? null : payload.cwd || WS_A,
+          enabled: true,
+          graph: payload.graph || null,
+        }
+        sopsState.push(created)
+        return Promise.resolve({ ok: true, value: { sop: created } })
+      }
+      return Promise.resolve({ ok: true, value: buildSnap() })
+    },
+  })
+  const rendered = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
+  let tree = rendered.tree
+
+  // 打开「SOP / 定时」（默认位于 SOP 流程库页签），点击「+ 新建 SOP」进入可视化流程图画布
+  buttons(tree).find((b) => textOf(b).trim() === 'SOP / 定时').props.onClick()
+  tree = await rendered.instance.run()
+  buttons(tree).find((b) => textOf(b).trim() === '+ 新建 SOP').props.onClick()
+  tree = await rendered.instance.run()
+
+  assert.equal(nodesWithClass(tree, 'tb-flow-canvas').length, 1, '默认展示流程图画布')
+  assert.equal(nodesWithClass(tree, 'tb-flow-node').length, 4, '新建 SOP 预置 4 个节点卡片（触发→步骤→验证→失败）')
+  assert.equal(nodesWithClass(tree, 'tb-flow-edge').length, 3, '预置 3 条 SVG 贝塞尔连线')
+
+  // 填写 SOP 名称与当前选中触发节点正文，新增一个步骤节点，并用端口建立连线
+  const titleInput = collect(tree).find((n) => n.type === 'input' && String(n.props.placeholder || '').includes('SOP 名称'))
+  titleInput.props.onChange({ target: { value: '可视化线上巡检' } })
+  const bodyArea = collect(tree).find((n) => n.type === 'textarea')
+  bodyArea.props.onChange({ target: { value: '接口 502 告警时' } })
+  tree = await rendered.instance.run()
+
+  buttons(tree).find((b) => textOf(b).trim() === '+ 步骤').props.onClick()
+  tree = await rendered.instance.run()
+  assert.equal(nodesWithClass(tree, 'tb-flow-node').length, 5, '新增步骤节点后应有 5 张卡片')
+  assert.equal(nodesWithClass(tree, 'tb-flow-edge').length, 4, '新增节点自动与前驱连线')
+
+  // 点输出端口 → 点目标节点输入端口连线；点击连线标签切换分支标签
+  const outPorts = nodesWithClass(tree, 'tb-flow-port-out')
+  outPorts[outPorts.length - 1].props.onMouseDown({ stopPropagation() {}, preventDefault() {} })
+  tree = await rendered.instance.run()
+  assert.equal(nodesWithClass(tree, 'tb-flow-hint')[0].props['data-connecting'], 'true', '进入连线模式时提示条高亮')
+  const inPorts = nodesWithClass(tree, 'tb-flow-port-in')
+  inPorts[2].props.onClick({ stopPropagation() {} })
+  tree = await rendered.instance.run()
+  assert.equal(nodesWithClass(tree, 'tb-flow-edge').length, 5, '端口互连后新增一条有向边')
+
+  const edgeLabelBtns = nodesWithClass(tree, 'tb-flow-edge-label')
+  edgeLabelBtns[0].props.onClick({ stopPropagation() {} })
+  tree = await rendered.instance.run()
+  assert.equal(textOf(nodesWithClass(tree, 'tb-flow-edge-label')[0]).trim(), '通过', '点击连线标签从无切换为「通过」')
+
+  // 切换到「表单」视图校验自动编译同步，再切回「流程图」并保存
+  buttons(tree).find((b) => textOf(b).trim() === '表单').props.onClick()
+  tree = await rendered.instance.run()
+  assert.equal(nodesWithClass(tree, 'tb-flow-canvas').length, 0)
+  const whenInput = collect(tree).find((n) => n.type === 'input' && String(n.props['aria-label'] || '').includes('适用场景'))
+  assert.equal(whenInput.props.value, '接口 502 告警时', '切换到表单视图自动同步流程图编译的触发条件')
+
+  buttons(tree).find((b) => textOf(b).trim() === '流程图').props.onClick()
+  tree = await rendered.instance.run()
+  buttons(tree).find((b) => textOf(b).trim() === '保存 SOP').props.onClick()
+  await new Promise((r) => setTimeout(r, 10))
+  tree = await rendered.instance.run()
+
+  const addCall = harness.rpcCalls.find((c) => c.endpoint === 'add-sop')
+  assert.ok(addCall, '保存应触发 add-sop RPC')
+  assert.ok(addCall.payload.graph && addCall.payload.graph.nodes.length >= 2, '流程图模式下保存应附带 graph 结构')
+  assert.equal(nodesWithClass(tree, 'tb-flow-strip').length, 1, 'SOP 列表卡片展示迷你流程链条预览')
+  assert.ok(nodesWithClass(tree, 'tb-flow-chip').length >= 2, '迷你流程链条渲染各节点卡片')
+})

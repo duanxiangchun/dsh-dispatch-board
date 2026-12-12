@@ -2889,3 +2889,16 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
     - 看板顶栏入口整合为单按钮「SOP / 定时」，进入全页后以双页签清晰切换 **`SOP 流程库`** 与 **`定时任务`**；定时任务表单支持直接下拉关联 SOP 库条目，卡片「最近任务」旁新增实时执行结果色标徽章（待开始 / 进行中 / 已完成 / 待你处理 / 异常）；
     - `Snapshot` 新增 `sessionModels` 运行时视图，任务详情浮层直接显示该卡 Worker 当前实际生效的模型与思考强度。
   `package.json` 0.9.0 → 0.10.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.11.0（可视化 SOP 流程图编辑器：可拖拽节点卡片 + SVG 贝塞尔连线 + 文本双向同步）：
+  ① **SOP 流程图持久化与拓扑编译（`lib/index.js`）**：
+    - `Sop` 新增可选 `graph: { nodes: SopNode[], edges: SopEdge[] }`（最多 30 节点 / 60 连线，节点类型 `trigger` 触发条件 / `step` 执行步骤 / `verify` 独立验证 / `fail` 失败处理，含画布坐标 `x`/`y`、标题 `title`、说明 `body` 与带标签有向边）；
+    - 新增 `normalizeSopGraph`、`buildDefaultSopGraph`（旧纯文本 SOP 或组长工具新建的 SOP 自动按步骤排布成可视化节点与连线）、`compileSopGraphToFields`（按图拓扑序自动编译为精简的 `when` / `steps` / `verify` 文本）；
+    - 模型工具（`taskboard_sop_get` 等）只接收编译后的结构化文本步骤与验证标准，不传画布坐标 `x/y`，保持零冗余 Token。
+  ② **零依赖交互式流程图画布（`lib/client.js`）**：
+    - 在「SOP 流程库」编辑区新增 **可视化流程图画布**（纯 React + SVG，零第三方依赖），支持：
+      - 自由鼠标拖拽卡片移动位置，所有连接的 SVG 贝塞尔曲线与箭头实时跟随；
+      - 点击/拖出卡片右侧输出端口 → 点击目标卡片左侧输入端口建立有向连线（带实时虚线预览），点击连线中点可切换分支标签（无 / 通过 / 不通过）或一键断开连线；
+      - 工具栏支持一键新增 4 类节点、一键「自动排版」、以及在「流程图画布 / 表单视图」间自由切换；选中节点可在下方即时编辑标题、正文（支持贴图）与类型；
+      - SOP 列表卡片同步渲染紧凑型流程链条预览条，扫一眼即看清完整节点流转。
+  `package.json` 0.10.0 → 0.11.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
