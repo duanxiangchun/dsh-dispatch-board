@@ -1662,9 +1662,8 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
      建子任务拿 id 再派 worker，worker prompt 同时写行首「任务 id：t-N」与「team 任务：tm-N」；结论 /
      提问 / 验收只写看板。**本模式不使用 `wait_agent`**（对宿主 `team:policy`「root must wait」的明确
      例外，冲突以 persona 为准）。并行 worker 的文件集必须严格不相交，`write_scopes` 只提示不加锁。
-- **worker 与组长预设都启用 PTC 执行器（v0.2.8，`@deepseek-ai/dsh-tool-executor-ptc`）**：dsh **0.2.2+** 才提供这个
-  内置执行器；在 preset 的 `plugins:` 里多列一行（`- id: tool-executor-ptc` +
-  `name: '@deepseek-ai/dsh-tool-executor-ptc'`）就是 `ptc` 模式相对 `standard` 的唯一差别——模型从此只看到
+- **worker 与组长预设都启用 PTC 执行器（v0.2.8 起，v0.9.0 适配 DSH 0.3.0-rc.1 改为 `@deepseek-ai/dsh-tool-registry-ptc`）**：dsh **0.3.0-rc.1+** 将原 `@deepseek-ai/dsh-tool-executor-ptc` 重命名为 `@deepseek-ai/dsh-tool-registry-ptc`；在 preset 的 `plugins:` 里列一行（`- id: tool-registry-ptc` +
+  `name: '@deepseek-ai/dsh-tool-registry-ptc'`）就是 `ptc` 模式相对 `standard` 的核心差别——模型从此只看到
   `run_code` + 按自身工具集生成的 SDK（`bash` / `pwsh` / `fs` / `skill` 都变成 SDK 绑定，多步取证一个
   程序跑完、中间结果不进历史）。**worker 与组长都启用 PTC（v0.2.8，用户决定）**：`taskboard-worker` 的
   `plugins:` 末尾（`present` 之前）与 `taskboard-dispatch` 的 `plugins:` 末尾（`present` 之后）各一行。
@@ -2857,3 +2856,9 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   - 同一未变更卡片状态（`updatedAt` 不变）最多提醒组长 **1 次**（`MAX_STALE_NUDGES_PER_VERSION = 1`），且与 `reconcileOrphanedDoingTasks` 的 `stuckAlertedSet` 去重，绝不重复提醒；
   - 跳过 `direct-worker`（MCP 直连）卡片、跳过所属组长仍有在跑子 Agent 的未绑定 `workerSessionId` 卡片；自动巡检不冷启动离线组长（仅手动「立即巡检」允许唤醒离线组长）。
   `package.json` 0.8.2 → 0.8.3（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.9.0（双向兼容 DeepSeek Harness `0.3.0-rc.1` 与 `0.2.2`）：
+  - `presets/taskboard.patch.yml` 中工作区组长与 Worker 预设的 PTC 执行器改为运行时自动探测：DSH `0.3.0-rc.1+` 自动启用新包 `@deepseek-ai/dsh-tool-registry-ptc`、DSH `0.2.2` 自动回退启用 `@deepseek-ai/dsh-tool-executor-ptc`，一份插件同时兼容 0.2.2 与 0.3.0-rc.1；
+  - 修复 `taskboard_schedule_*` 工具输出 Schema 中的联合类型数组（`type: ['string', 'null']` / `type: ['object', 'null']`）改为单一类型字符串（`type: 'string'` + 空串兜底），通过 DSH `0.3.0-rc.1` `assertSupportedJsonSchema` 严格校验；
+  - 实机启动 DSH `0.3.0-rc.1` 验证 Host 服务（`sessions` / `agents` / `agentPresets` / `llm` / `subagents` / `webServer`）、全部模型工具注册、预设加载、看板 RPC 与 MCP 全链路兼容。
+  `package.json` 0.8.3 → 0.9.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。

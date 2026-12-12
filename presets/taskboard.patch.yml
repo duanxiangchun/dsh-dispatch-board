@@ -294,8 +294,12 @@
           # PTC（dsh 0.2.2+）：组长也走 run_code 形态（用户已明确要求，v0.2.8）。
           # 风险：run_code 是 Node 子进程、可 import fs 直接读写工作区，会突破「只读组长」的设计边界；
           # 文档（README / §6 / §8）已登记为「不推荐、自担风险」。用法限制见 persona。
+          - id: tool-registry-ptc
+            name: '@deepseek-ai/dsh-tool-registry-ptc'
+            disabled: !!js "(() => { try { process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-tool-registry-ptc/package.json'); return false } catch { return true } })()"
           - id: tool-executor-ptc
             name: '@deepseek-ai/dsh-tool-executor-ptc'
+            disabled: !!js "(() => { try { process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-tool-registry-ptc/package.json'); return true } catch { return false } })()"
 
     # ── 子 Agent：执行者 ─────────────────────────────────────────────────
     - id: preset-taskboard-worker
@@ -397,8 +401,12 @@
           # PTC（dsh 0.2.2+）：模型只看到 run_code + 按自身工具集生成的 SDK，
           # bash / pwsh / fs / skill 都变成 SDK 绑定，多步取证一个程序跑完、中间结果不进历史。
           # worker 与组长都开（v0.2.8）；组长开属「不推荐、自担风险」，见 README 与 docs §8。
+          - id: tool-registry-ptc
+            name: '@deepseek-ai/dsh-tool-registry-ptc'
+            disabled: !!js "(() => { try { process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-tool-registry-ptc/package.json'); return false } catch { return true } })()"
           - id: tool-executor-ptc
             name: '@deepseek-ai/dsh-tool-executor-ptc'
+            disabled: !!js "(() => { try { process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-tool-registry-ptc/package.json'); return true } catch { return false } })()"
 
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
