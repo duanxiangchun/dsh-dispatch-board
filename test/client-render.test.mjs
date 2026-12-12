@@ -323,6 +323,7 @@ function createHarness(options = {}) {
     },
   }
   const windowCounters = { setInterval: 0, clearInterval: 0, setTimeout: 0, clearTimeout: 0 }
+  const scheduledTimeouts = []
   const documentStub = createDocumentStub()
   const fakeWindow = {
     __ModuleLoader__: {
@@ -337,12 +338,16 @@ function createHarness(options = {}) {
     clearInterval() {
       windowCounters.clearInterval += 1
     },
-    setTimeout() {
+    setTimeout(fn, ms) {
       windowCounters.setTimeout += 1
-      return 0
+      const id = windowCounters.setTimeout
+      scheduledTimeouts.push({ id, fn, ms, cleared: false })
+      return id
     },
-    clearTimeout() {
+    clearTimeout(id) {
       windowCounters.clearTimeout += 1
+      const hit = scheduledTimeouts.find((t) => t.id === id)
+      if (hit) hit.cleared = true
     },
     confirm: () => true,
   }
@@ -555,6 +560,7 @@ function createHarness(options = {}) {
     openSessionCalls,
     document: documentStub,
     windowCounters,
+    scheduledTimeouts,
     warnings,
     sandboxErrors,
     services,
@@ -5078,4 +5084,45 @@ test('v0.7.0 设置面板 Worker 模型切换与卡片重试警示条：展开�
     { ...forcedCalls[forcedCalls.length - 1].payload },
     { provider: 'deepseek', model: 'deepseek-chat', reasoningEffort: 'high', interruptRunning: true },
   )
+})
+
+test('v0.7.2 操作反馈悬浮 Toast：以 .tb-toast-wrap > .tb-toast 顶部弹出，并在定时结束后自动消失', async () => {
+  const snap = runningSnapshot({
+    tasks: [
+      { id: 't-done-1', title: '完成任务 1', status: 'done', cwd: WS_A, updatedAt: minutesAgo(1) },
+      { id: 't-done-2', title: '完成任务 2', status: 'done', cwd: WS_A, updatedAt: minutesAgo(2) },
+    ],
+  })
+  const harness = createHarness({
+    sessionCwd: WS_A,
+    rpc: (_ch, endpoint, payload) => {
+      if (endpoint === 'session-info') return Promise.resolve({ ok: true, value: { sessionId: payload.sessionId, cwd: WS_A } })
+      if (endpoint === 'archive-done') return Promise.resolve({ ok: true, value: { archived: 2 } })
+      return Promise.resolve({ ok: true, value: snap })
+    },
+  })
+  const rendered = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
+
+  const archiveAllBtn = buttons(rendered.tree).find((b) => textOf(b).trim() === '全部归档')
+  assert.ok(archiveAllBtn, '已完成列应有「全部归档」按钮')
+  archiveAllBtn.props.onClick()
+  await new Promise((r) => setTimeout(r, 10))
+  let tree = await rendered.instance.run()
+
+  // 渲染为悬浮 Toast（外层 .tb-toast-wrap + 内层 .tb-banner.tb-toast）
+  const wrap = nodesWithClass(tree, 'tb-toast-wrap')[0]
+  assert.ok(wrap, '操作反馈应包裹在 .tb-toast-wrap 中悬浮弹出')
+  const toast = nodesWithClass(wrap, 'tb-toast')[0]
+  assert.ok(toast && hasClass(toast, 'tb-banner'), 'Toast 同时带 .tb-banner 与 .tb-toast')
+  assert.ok(includesText(toast, '已归档 2 个任务'))
+
+  // 已挂 2800ms 自动消失定时器；触发后 Toast 自动清空
+  const activeTimer = harness.scheduledTimeouts.find((t) => !t.cleared && t.ms === 2800)
+  assert.ok(activeTimer, 'ok 提示应设置 2800ms 自动消失定时器')
+  activeTimer.fn()
+  tree = await rendered.instance.run()
+  assert.equal(nodesWithClass(tree, 'tb-toast-wrap').length, 0, '定时到期后 Toast 自动消失')
+
+  assert.ok(clientSource.includes('.tb-toast-wrap{position:sticky;'))
+  assert.ok(clientSource.includes('@keyframes tb-toast-in{'))
 })

@@ -2790,3 +2790,8 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   ① Host：`listAvailableModels` 通过 `ctx.llm.resolveModelInfo(providerId, modelId)` 补齐每个模型的 `reasoning: { efforts: [{id, name, description?}], defaultEffort? }`；`workerModelLabel` 在指定思考强度时带出强度标签。
   ② Client：看板「设置」的「Worker 模型」旁在选中支持推理强度的模型时自动显示 **「思考强度」** 下拉框（支持「默认」及模型全部可选档位），切换模型自动清空不兼容旧档位，切换思考强度立即调 `switch-worker-model` 同步到所有在跑 Worker（含「立即中断在跑生效」保留当前所选思考强度）。
   `package.json` 0.7.0 → 0.7.1（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.7.2（操作反馈提示升级为悬浮自动消失 Toast 弹窗）：
+  - 看板顶部操作反馈提示（如「已归档 N 个任务」「已保存设置」「Worker 模型已切换」等）从原先占文档流且需手动点 `×` 的横幅升级为顶部居中悬浮 Toast（`.tb-toast-wrap` + `.tb-toast`，`position: sticky` + 零高度占位不挤动下方布局，带弹出动效与毛玻璃阴影，仍保留手动关闭 `×`）；
+  - 新增自动消失定时器（`ok` 2.8s、`warn` 4s、`error` 5s，连续触发自动重置，持久化状态告警横幅仍保留静态显示）。
+  `package.json` 0.7.1 → 0.7.2（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
