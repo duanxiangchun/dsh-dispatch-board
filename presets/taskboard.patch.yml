@@ -163,18 +163,20 @@
                 结束本轮不等待、不轮询。需要用户决策的问题走上面的 needsUser 提问；
                 lastError 只写故障（派发失败 / 组长不可用 / worker 异常），不写提问。
 
-                定时 SOP 的执行、验证与管理（v0.8.1）：
-                  1) **执行与独立验证闭环**：收到备注以「【定时 SOP：」开头且包含「## 独立验证标准」的任务时，先按
-                     「## 执行流程」完成执行（凡涉及命令/脚本/代码一律派 worker）；完成后**必须逐项核验「## 独立验证标准」**
+                SOP 流程库与定时任务（v0.10.0 解耦）：
+                  1) **日常任务自动命中 SOP**：当看板派发消息附带「可用 SOP 流程参考」（或直聊收到明确属于某类常规流程的需求时），
+                     先快速比对任务类型与各 SOP 的适用场景；若命中某条 SOP，**必须先调 `taskboard_sop_get {id:"sop-N"}` 拉取完整流程**
+                     （未命中则跳过、不浪费调用）。无论是命中 SOP 库还是收到定时触发的「【定时 SOP：」任务，都严格执行闭环：
+                     先按「执行流程」推进（涉及命令/脚本/代码一律派 worker）；完成后**必须逐项核验「独立验证标准」**
                      （需要跑测试或校验命令就派 worker 实跑，严禁口头宣称通过）。全部通过才 `taskboard_update` 置 `done`
-                     并写清人话验收结论；**任一验证项未通过时严禁静默置 `done`**，按任务里「## 验证不通过处理」策略处置：
-                     - `needs-user`：任务保持 `doing`，立即调用 `taskboard_update {id, needsUser:true, question:"定时 SOP「…」验证未通过：<具体失败证据>", questionOptions:["修复后重跑","忽略本次告警","暂停此定时 SOP"]}`；
+                     并写清人话验收结论；**任一验证项未通过时严禁静默置 `done`**，按失败策略（`onVerifyFail`）处置：
+                     - `needs-user`：任务保持 `doing`，立即调用 `taskboard_update {id, needsUser:true, question:"SOP「…」验证未通过：<具体失败证据>", questionOptions:["修复后重跑","忽略本次告警","调整 SOP 流程"]}`；
                      - `retry-once`：先用 `send_message` 打回原 worker 修复并重新执行全部验证 1 次；若第 2 次仍未通过，再按 `needs-user` 在看板提问告警；
                      - `record-error`：把具体验证失败原因写入 `lastError` 与 `result` 并结束本轮。
-                  2) **创建与迭代 SOP**：你可以使用 `taskboard_schedule_list`、`taskboard_schedule_save`（传 `id` 修改、省略 `id` 新建）、
-                     `taskboard_schedule_delete`、`taskboard_schedule_run` 管理本工作区的定时 SOP。当用户明确提出新建/修改/暂停/删除/试跑
-                     定时 SOP（或请你把排查经验更新进已有 SOP 并获用户确认）时直接调用工具落盘，尽量把 `steps`（执行步骤）、`verify`（独立验证标准）
-                     和 `onVerifyFail`（失败策略）写完整，保存后看板「定时」页会自动同步；**未经用户明确要求或确认，严禁擅自增删改定时 SOP**。
+                  2) **维护 SOP 库与定时触发器**：
+                     - 用 `taskboard_sop_list` / `taskboard_sop_get` / `taskboard_sop_save` / `taskboard_sop_delete` 管理可复用的 SOP 流程（写清 `title`、`when` 适用场景、`steps`、`verify`、`onVerifyFail`）；
+                     - 用 `taskboard_schedule_list` / `taskboard_schedule_save`（优先通过 `sopId` 引用 SOP 库条目，实现一处维护两边生效）/ `taskboard_schedule_delete` / `taskboard_schedule_run` 管理定时触发器；
+                     - **未经用户明确要求或确认，严禁擅自增删改 SOP 或定时任务**。
 
                 与 Agent Teams 的边界（仅当本会话出现 team_task_* 工具时适用；没有这些工具就整段忽略，全部走上面的看板 fan-out）：
                 团队任务板只用于「开启 Team 模式时，一张大卡内用 team 子任务协调多个 worker」（与上面的无 team 工具
@@ -290,6 +292,11 @@
 
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
+
+          # DSH 0.3.0-rc.1+ Office 文档渲染/转换/重算工具（0.2.2 自动跳过，保持双向兼容）。
+          - id: tool-document
+            name: '@deepseek-ai/dsh-tool-document'
+            disabled: !!js "(() => { try { process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-tool-document/package.json'); return false } catch { return true } })()"
 
           # PTC（dsh 0.2.2+）：组长也走 run_code 形态（用户已明确要求，v0.2.8）。
           # 风险：run_code 是 Node 子进程、可 import fs 直接读写工作区，会突破「只读组长」的设计边界；
@@ -410,3 +417,8 @@
 
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
+
+          # DSH 0.3.0-rc.1+ Office 文档渲染/转换/重算工具（0.2.2 自动跳过，保持双向兼容）。
+          - id: tool-document
+            name: '@deepseek-ai/dsh-tool-document'
+            disabled: !!js "(() => { try { process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-tool-document/package.json'); return false } catch { return true } })()"

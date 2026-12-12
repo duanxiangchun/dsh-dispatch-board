@@ -5076,13 +5076,16 @@ test('v0.8.0 独立「设置」页与独立「定时 SOP」页：切页时不再
   assert.equal(nodesWithClass(tree, 'tb-settings').length, 0)
   assert.equal(nodesWithClass(tree, 'tb-composer').length, 1)
 
-  // 2) 点击「定时」进入独立定时 SOP 页并新建一条每 30 分钟 SOP
-  buttons(tree).find((b) => textOf(b).trim() === '定时').props.onClick()
+  // 2) 点击「SOP / 定时」进入独立双页签页（默认 SOP 流程库，可切到定时任务）并新建一条每 30 分钟定时任务
+  buttons(tree).find((b) => textOf(b).trim() === 'SOP / 定时').props.onClick()
   tree = await rendered.instance.run()
   assert.equal(nodesWithClass(tree, 'tb-schedules').length, 1)
-  assert.equal(nodesWithClass(tree, 'tb-composer').length, 0, '进入定时页后不渲染看板输入框')
+  assert.equal(nodesWithClass(tree, 'tb-composer').length, 0, '进入 SOP/定时页后不渲染看板输入框')
+  assert.ok(buttons(tree).find((b) => textOf(b).includes('SOP 流程库')), '顶部提供 SOP 流程库页签')
+  buttons(tree).find((b) => textOf(b).includes('定时任务')).props.onClick()
+  tree = await rendered.instance.run()
 
-  buttons(tree).find((b) => textOf(b).trim() === '+ 新建定时 SOP').props.onClick()
+  buttons(tree).find((b) => textOf(b).trim() === '+ 新建定时任务').props.onClick()
   tree = await rendered.instance.run()
   const titleInput = collect(tree).find((n) => n.type === 'input' && String(n.props.placeholder || '').includes('SOP 名称'))
   assert.ok(titleInput)

@@ -855,7 +855,7 @@ Content-Type: application/json
 | `followup-worker` | `{id, message}` | `{task, taskId, workerSessionId}` | **v0.6.0**：往已有直连任务关联的 `workerSessionId` 追发返工或补充指令（复用原对话上下文与原 Worktree），任务置回 `doing` + `workerRunState='running'` |
 | `wait-tasks` | `{ids, mode?, timeoutMs?}` | `{done, timedOut, mode, tasks}` | **v0.6.0**：服务端事件驱动长等待（`mode='all'|'any'`，默认 `'all'`；`timeoutMs` 范围 `1000..600000`，默认 `300000`），避免外部大脑反复空轮询 |
 | `merge-worktree` | `{id, cleanup?, discardOnly?}` | `MergeWorktreeResult` | **v0.6.0**：经 RPC 显式调用 `mergeAndCleanupTaskWorktree` 做逐文件三路合入或丢弃清理 |
-| `mcp` | Streamable HTTP JSON-RPC 2.0（非标准 RPC 信封） | JSON-RPC 2.0 响应 | **v0.6.0 / v0.7.0 / v0.8.1**：内置 MCP Server 端点（`POST /taskboard/mcp`，仅限 loopback），暴露 `dispatch_worker` / `wait_tasks` / `get_task` / `list_tasks` / `followup_worker` / `merge_worktree` / `switch_worker_model` / `list_schedules` / `save_schedule` / `delete_schedule` / `run_schedule` 11 个工具；同时附带零依赖 stdio 桥接脚本 `bin/mcp-stdio.mjs` |
+| `mcp` | Streamable HTTP JSON-RPC 2.0（非标准 RPC 信封） | JSON-RPC 2.0 响应 | **v0.6.0 / v0.7.0 / v0.8.1 / v0.10.0**：内置 MCP Server 端点（`POST /taskboard/mcp`，仅限 loopback），暴露 `dispatch_worker` / `wait_tasks` / `get_task` / `list_tasks` / `followup_worker` / `merge_worktree` / `switch_worker_model` / `stop_worker` / `list_sops` / `get_sop` / `save_sop` / `delete_sop` / `list_schedules` / `save_schedule` / `delete_schedule` / `run_schedule` 16 个工具；同时附带零依赖 stdio 桥接脚本 `bin/mcp-stdio.mjs` |
 | `list-models` | `{}` | `{groups: ModelGroup[], current: WorkerModel\|null}` | **v0.7.0 / v0.7.1**：读取 `ctx.llm.listProviders()` / `listModels()` / `resolveModelInfo()` 返回当前 DSH 可用模型目录（按 provider 分组，含各模型可选思考强度 `reasoning.efforts` / `defaultEffort`）以及看板当前配置的 `config.workerModel` |
 | `switch-worker-model` | `{provider?, model?, reasoningEffort?, clear?, taskId?, interruptRunning?}` | `{workerModel, applied, interrupted, totalLive, errors}` | **v0.7.0**：设置/清除看板全局 `config.workerModel`，并立即同步到所有在跑 Worker（含组长派出的 `subagent` 与直连 Worker）；正常在跑的 Worker 下一步请求自动切过去，正在 `llm/retry` 重试卡死的 Worker（或传入 `interruptRunning:true` 时全部在跑 Worker）自动 `cancel({keepInbox:true}) + followup` 原地无缝续跑 |
 | `add-schedule` | `{title, steps?, verify?, onVerifyFail?, note?, cwd?, sessionId?, kind?, intervalMinutes?, dailyTime?, executionMode?, enabled?, skipIfActive?}` | `{schedule}` | **v0.8.0 / v0.8.1**：新建定时 SOP 任务（支持结构化 `steps` 执行流程 + `verify` 独立验证标准 + `onVerifyFail` 验证失败策略 `'needs-user'\|'retry-once'\|'record-error'`，并兼容自由文本 `note`；支持 `interval` 每隔 N 分钟 / `daily` 每天固定 `HH:MM`、`lead` 组长派单 / `direct-worker` 直连纯 Worker、以及 `skipIfActive` 防堆积开关） |
@@ -863,6 +863,10 @@ Content-Type: application/json
 | `delete-schedule` | `{id}` | `{deleted}` | **v0.8.0**：删除指定定时 SOP（不影响已经生成的历史任务卡） |
 | `run-schedule` | `{id}` | `{schedule, task, skipped?, reason?}` | **v0.8.0**：无视下次触发时间与暂停状态，立即按该 SOP 触发一次建卡/直连执行，并刷新 `lastRunAt` / `nextRunAt` / `runCount` |
 | `check-stale-cards` | `{cwd?}` | `{checked, idle, nudged, leadsNotified, taskIds, skippedBusyLeads}` | **v0.8.2**：立即巡检当前所有处于 `doing` 状态但没有在跑 worker / 在跑子卡 / 等待用户回复（`needsUser`）的闲置卡片，汇总提醒对应工作区组长核查实际进展并更新卡片状态 |
+| `add-sop` | `{title, when?, steps?, verify?, onVerifyFail?, cwd?, sessionId?, global?, enabled?}` | `{sop}` | **v0.10.0**：在独立 SOP 流程库新建一条标准作业流程（`sop-N`）；`global:true` 或空 `cwd` 表示全局通用 SOP，否则绑定所属工作区 |
+| `update-sop` | `{id, patch \| ...fields}` | `{sop}` | **v0.10.0**：修改 SOP 流程的名称、适用场景（`when`）、执行步骤（`steps`）、独立验证标准（`verify`）、验证失败策略（`onVerifyFail`）、作用域或启停状态 |
+| `delete-sop` | `{id}` | `{deleted}` | **v0.10.0**：删除指定 SOP（已引用该 `sopId` 的定时任务不受破坏，可继续按自身备注运行或重新关联） |
+| `stop-worker` | `{id}` | `{task, stopped, workerSessionId}` | **v0.10.0**：安全中止指定「进行中」任务当前在跑或重试卡死的 Worker（调 `agent.cancel({kind:'user'})`，清重试状态，将 `workerRunState` 收敛为 `'failed'` 并写 `lastError` 留痕，保留现有文件改动与 Worktree） |
 
 ### 3.1.1 主会话 / 工作区组长端点（v0.2.0）
 
@@ -923,7 +927,8 @@ LeadRef        = { key: string, cwd: string, sessionId: string, title: string, l
     "workerModel": null                     // v0.7.0：全局 Worker 模型（null = 跟随组长/默认；或 {provider, model, reasoningEffort?}）
   },
   "tasks": [ Task… ],                       // 全部状态，client 自己分组
-  "schedules": [ Schedule… ],               // v0.8.0：定时 SOP 计划列表（持久化于 board.json）
+  "sops": [ Sop… ],                         // v0.10.0：独立 SOP 流程库（持久化于 board.json）
+  "schedules": [ Schedule… ],               // v0.8.0 / v0.10.0：定时触发器列表（可关联 sopId 或自定义任务内容）
   "poll": {
     "running": true,                        // 定时器是否在跑
     "lastRunAt": "…ISO…" | null,
@@ -946,6 +951,9 @@ LeadRef        = { key: string, cwd: string, sessionId: string, title: string, l
   "runningSessions": ["…"],                 // v0.5.7：此刻真正在跑的会话 id（根会话 + 任务的 worker 会话；纯运行时视图，不落盘）
   "retryingSessions": {                     // v0.7.0：此刻处于 llm/retry 重试退避的会话运行时视图（sessionId → {retry, maxRetries, provider, message, updatedAt}，不落盘）
     "<sessionId>": { "retry": 3, "maxRetries": null, "provider": "…", "message": "…", "updatedAt": "…ISO…" }
+  },
+  "sessionModels": {                        // v0.10.0：任务关联在跑/在线会话当前生效模型运行时视图（sessionId → {provider, model, reasoningEffort?}，不落盘）
+    "<sessionId>": { "provider": "…", "model": "…", "reasoningEffort": "…" }
   },
   "leads": {                                // v0.2.0：组长 / 主会话运行时视图（client 组长条用）
     "main": { "sessionId": "…", "title": "…", "live": true, "busy": false, "archived": false },  // 未绑定 = null
@@ -1144,7 +1152,11 @@ ctx.effect(() => ctx.webServer.register({
 | `taskboard_schedule_list` | `{enabledOnly?, allWorkspaces?}` | **v0.8.1**：列出定时 SOP 列表（含 id、名称、周期、执行方式、启停、`steps`、`verify`、`onVerifyFail`、下次执行时间与最近任务）。默认仅返回当前会话所在工作区的 SOP（`allWorkspaces:true` 返回全部）；**拦截 `taskboard-worker` 预设调用**，仅允许组长与主对话使用 |
 | `taskboard_schedule_save` | `{id?, title?, steps?, verify?, onVerifyFail?, note?, kind?, intervalMinutes?, dailyTime?, executionMode?, enabled?, skipIfActive?, workspace?}` | **v0.8.1**：创建或按 `id` 修改定时 SOP（省略 `id` 时 `title` 必填，默认绑定当前会话 `cwd` 或按 `workspace` 解析）。拦截 `taskboard-worker` 调用；保存后立即落盘 `board.json` 并同步到看板「定时」页 |
 | `taskboard_schedule_delete` | `{id}` | **v0.8.1**：删除指定定时 SOP（不影响已生成的历史任务卡）；拦截 `taskboard-worker` 调用 |
-| `taskboard_schedule_run` | `{id}` | **v0.8.1**：立即试跑一次指定定时 SOP（建卡交组长或直连纯 Worker）；拦截 `taskboard-worker` 调用 |
+| `taskboard_schedule_run` | `{id}` | **v0.8.1**：立即试跑一次指定定时任务（建卡交组长或直连纯 Worker）；拦截 `taskboard-worker` 调用 |
+| `taskboard_sop_list` | `{enabledOnly?, allWorkspaces?}` | **v0.10.0**：列出 SOP 流程库目录（id、名称、适用场景 `when`、作用域与是否含独立验证），供组长按任务类型检索匹配 SOP；拦截 `taskboard-worker` 调用 |
+| `taskboard_sop_get` | `{id}` | **v0.10.0**：读取单条 SOP 的完整执行步骤（`steps`）、独立验证标准（`verify`）与验证失败策略（`onVerifyFail`）；组长日常任务命中 SOP 时按需拉取（平时零 Token 开销） |
+| `taskboard_sop_save` | `{id?, title?, when?, steps?, verify?, onVerifyFail?, enabled?, workspace?, global?}` | **v0.10.0**：创建或按 `id` 修改 SOP 流程库条目（支持全局通用或指定工作区）；拦截 `taskboard-worker` 调用 |
+| `taskboard_sop_delete` | `{id}` | **v0.10.0**：删除指定 SOP 流程库条目；拦截 `taskboard-worker` 调用 |
 
 **`taskboard_add.workspace`（v0.2.0，可选）**：工作区 id / 名称 / 绝对路径，用于主会话往任意工作区派任务。
 
@@ -2862,3 +2874,18 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   - 修复 `taskboard_schedule_*` 工具输出 Schema 中的联合类型数组（`type: ['string', 'null']` / `type: ['object', 'null']`）改为单一类型字符串（`type: 'string'` + 空串兜底），通过 DSH `0.3.0-rc.1` `assertSupportedJsonSchema` 严格校验；
   - 实机启动 DSH `0.3.0-rc.1` 验证 Host 服务（`sessions` / `agents` / `agentPresets` / `llm` / `subagents` / `webServer`）、全部模型工具注册、预设加载、看板 RPC 与 MCP 全链路兼容。
   `package.json` 0.8.3 → 0.9.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.10.0（SOP 流程库与定时任务彻底解耦 + 卡片一键停止 Worker + Office 文档工具 + 详情实时模型 + 定时结果徽章）：
+  ① **独立 SOP 流程库与定时触发器解耦（`lib/index.js` + `presets/taskboard.patch.yml`）**：
+    - `board.json` 新增顶层 `nextSopId` 与 `sops[]`（`sop-N`），每条 SOP 独立保存 `title`、`when`（适用场景/触发条件）、`steps`（执行流程）、`verify`（独立验证标准）、`onVerifyFail`（验证失败策略）、`cwd`（空=全局通用，非空=工作区专属）与 `enabled`；
+    - `Schedule` 回归纯定时触发器职责，新增可选 `sopId` 引用 SOP 库条目：关联后定时触发自动实时读取目标 SOP 的最新 `steps`/`verify`/`onVerifyFail`（一处维护，日常任务与定时任务同时生效），仍向后兼容无 `sopId` 的自定义定时任务；
+    - 轮询派发普通任务（`buildDispatchText`）时，若存在适用的启用 SOP，仅附带极简一行目录（名称 + 适用场景），组长判断任务类型命中时再按需调用 `taskboard_sop_get` 拉取完整流程与验证标准执行（无 SOP 或未命中时零冗余 Token）；
+    - 新增 4 个 SOP 模型工具（`taskboard_sop_list` / `taskboard_sop_get` / `taskboard_sop_save` / `taskboard_sop_delete`）、3 个 SOP RPC（`add-sop` / `update-sop` / `delete-sop`）及对应 MCP 工具（`list_sops` / `get_sop` / `save_sop` / `delete_sop`）。
+  ② **「进行中」卡片一键停止在跑 Worker（`lib/index.js` + `lib/client.js`）**：
+    - 新增 `stopTaskWorker(rt, id)`、`stop-worker` RPC 与 MCP `stop_worker` 工具：一键安全中止在跑或重试卡死的 Worker（`agent.cancel({kind:'user'})`），清重试状态并写入「已由用户手动停止执行」留痕，保留现有文件改动与 Worktree；
+    - 看板「进行中」卡片（正在运行或重试中时）与任务详情浮层新增「停止」按钮。
+  ③ **DSH `0.3.0-rc.1` Worker 文档工具 + 观测体验升级（`presets/taskboard.patch.yml` + `lib/index.js` + `lib/client.js`）**：
+    - `taskboard-worker` 预设按 `!!js` 自动探测挂载 `@deepseek-ai/dsh-tool-document`（DSH `0.3.0-rc.1+` 自动启用 Office 文档渲染/转换/重算，`0.2.2` 自动跳过）；
+    - 看板顶栏入口整合为单按钮「SOP / 定时」，进入全页后以双页签清晰切换 **`SOP 流程库`** 与 **`定时任务`**；定时任务表单支持直接下拉关联 SOP 库条目，卡片「最近任务」旁新增实时执行结果色标徽章（待开始 / 进行中 / 已完成 / 待你处理 / 异常）；
+    - `Snapshot` 新增 `sessionModels` 运行时视图，任务详情浮层直接显示该卡 Worker 当前实际生效的模型与思考强度。
+  `package.json` 0.9.0 → 0.10.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。

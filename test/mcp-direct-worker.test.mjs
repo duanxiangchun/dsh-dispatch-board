@@ -528,6 +528,11 @@ test('v0.6.0 Streamable HTTP MCP 传输与安全检查（POST /taskboard/mcp）+
         'save_schedule',
         'delete_schedule',
         'run_schedule',
+        'stop_worker',
+        'list_sops',
+        'get_sop',
+        'save_sop',
+        'delete_sop',
       ],
     )
     assert.equal(byId.get(3).result.isError, false)

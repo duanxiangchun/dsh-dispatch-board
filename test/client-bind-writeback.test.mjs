@@ -22,6 +22,9 @@ test('t-92 回归守卫：answerDraft / answerError 等 bind 字段在两份看�
     'boardBindRef.current.config',
     'boardBindRef.current.showSettings',
     'boardBindRef.current.showSchedules',
+    'boardBindRef.current.sops',
+    'boardBindRef.current.sopTab',
+    'boardBindRef.current.sopDraft',
     'boardBindRef.current.schedules',
     'boardBindRef.current.scheduleDraft',
     'boardBindRef.current.retentionDraft',
@@ -30,6 +33,7 @@ test('t-92 回归守卫：answerDraft / answerError 等 bind 字段在两份看�
     'boardBindRef.current.mcpCopyState',
     'boardBindRef.current.modelCatalog',
     'boardBindRef.current.retryingSessions',
+    'boardBindRef.current.sessionModels',
     'boardBindRef.current.answerDraft',
     'boardBindRef.current.answerError',
   ]
