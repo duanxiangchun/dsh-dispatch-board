@@ -4561,8 +4561,8 @@ test('v0.3.6 设置按钮与面板：点击「设置」展开归档保留分钟�
   settingsBtn.props.onClick()
   let next = await instance.run()
   const panel = nodesWithClass(next, 'tb-settings')[0]
-  assert.ok(panel, '点击设置按钮后应展开 .tb-settings 面板')
-  assert.ok(textOf(panel).includes('归档任务自动删除时间'))
+  assert.ok(panel, '点击设置按钮后应进入 .tb-settings 独立设置页')
+  assert.ok(textOf(panel).includes('归档自动清理'))
   assert.ok(textOf(panel).includes('当前：30 分钟后自动删除'))
 
   // 1) 点击快捷预设「60 分钟」直接发送 set-config { archiveRetentionMinutes: 60 }
@@ -4636,7 +4636,9 @@ test('v0.5.0 Git Worktree UI：设置面板支持切换 Worktree 并发隔离开
   assert.ok(cfgCall)
   assert.deepEqual(Object.assign({}, cfgCall.payload), { worktreeIsolation: false })
 
-  // 2) 打开带 worktreePath 的任务详情 → 基本信息展示隔离工作树分支与路径
+  // 2) 返回看板后打开带 worktreePath 的任务详情 → 基本信息展示隔离工作树分支与路径
+  buttons(next).find((node) => textOf(node).trim() === '← 返回看板').props.onClick()
+  next = await instance.run()
   next = await openDetailByTitle(instance, next, '打通宿主 RPC')
   const box = detailBox(next)
   assert.ok(textOf(box).includes('隔离工作树'))
@@ -5000,4 +5002,116 @@ test('v0.7.2 操作反馈悬浮 Toast：以 .tb-toast-wrap > .tb-toast 顶部弹
 
   assert.ok(clientSource.includes('.tb-toast-wrap{position:sticky;'))
   assert.ok(clientSource.includes('@keyframes tb-toast-in{'))
+})
+
+test('v0.8.0 独立「设置」页与独立「定时 SOP」页：切页时不再挤下看板列，支持新建/立即执行/暂停/删除定时 SOP', async () => {
+  const schedules = []
+  let nextSched = 1
+  const buildSnap = () =>
+    runningSnapshot({
+      schedules: schedules.map((s) => ({ ...s })),
+    })
+  const harness = createHarness({
+    sessionCwd: WS_A,
+    rpc: (_ch, endpoint, payload) => {
+      if (endpoint === 'session-info') return Promise.resolve({ ok: true, value: { sessionId: payload.sessionId, cwd: WS_A } })
+      if (endpoint === 'list-models') return Promise.resolve({ ok: true, value: { groups: [], current: null } })
+      if (endpoint === 'add-schedule') {
+        const item = {
+          id: 's-' + String(nextSched++),
+          title: payload.title,
+          note: payload.note || '',
+          cwd: payload.cwd || WS_A,
+          kind: payload.kind || 'interval',
+          intervalMinutes: payload.intervalMinutes || 30,
+          dailyTime: payload.dailyTime || '09:00',
+          executionMode: payload.executionMode || 'lead',
+          enabled: true,
+          skipIfActive: payload.skipIfActive !== false,
+          lastRunAt: null,
+          nextRunAt: new Date(Date.now() + 30 * 60000).toISOString(),
+          lastTaskId: null,
+          lastSkipReason: '',
+          runCount: 0,
+        }
+        schedules.push(item)
+        return Promise.resolve({ ok: true, value: { schedule: item } })
+      }
+      if (endpoint === 'update-schedule') {
+        const hit = schedules.find((s) => s.id === payload.id)
+        if (hit && payload.enabled !== undefined) hit.enabled = payload.enabled
+        return Promise.resolve({ ok: true, value: { schedule: hit } })
+      }
+      if (endpoint === 'run-schedule') {
+        const hit = schedules.find((s) => s.id === payload.id)
+        if (hit) {
+          hit.runCount += 1
+          hit.lastTaskId = 't-99'
+        }
+        return Promise.resolve({ ok: true, value: { schedule: hit, task: { id: 't-99' }, skipped: false } })
+      }
+      if (endpoint === 'delete-schedule') {
+        const idx = schedules.findIndex((s) => s.id === payload.id)
+        if (idx >= 0) schedules.splice(idx, 1)
+        return Promise.resolve({ ok: true, value: { deleted: { id: payload.id } } })
+      }
+      return Promise.resolve({ ok: true, value: buildSnap() })
+    },
+  })
+
+  const rendered = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
+  assert.equal(nodesWithClass(rendered.tree, 'tb-composer').length, 1, '默认在看板视图展示输入框')
+
+  // 1) 点击「设置」进入独立设置页：输入框与任务列不再同时渲染（绝不把看板挤下去）
+  buttons(rendered.tree).find((b) => textOf(b).trim() === '设置').props.onClick()
+  let tree = await rendered.instance.run()
+  assert.equal(nodesWithClass(tree, 'tb-settings').length, 1)
+  assert.equal(nodesWithClass(tree, 'tb-composer').length, 0, '进入独立设置页后不渲染看板输入框')
+  assert.equal(nodesWithClass(tree, 'tb-lanes').length, 0, '进入独立设置页后不渲染看板任务列')
+  assert.equal(nodesWithClass(tree, 'tb-settings-card').length, 3, '设置页拆为三大独立卡片')
+
+  // 点击「← 返回看板」回到看板视图
+  buttons(tree).find((b) => textOf(b).trim() === '← 返回看板').props.onClick()
+  tree = await rendered.instance.run()
+  assert.equal(nodesWithClass(tree, 'tb-settings').length, 0)
+  assert.equal(nodesWithClass(tree, 'tb-composer').length, 1)
+
+  // 2) 点击「定时」进入独立定时 SOP 页并新建一条每 30 分钟 SOP
+  buttons(tree).find((b) => textOf(b).trim() === '定时').props.onClick()
+  tree = await rendered.instance.run()
+  assert.equal(nodesWithClass(tree, 'tb-schedules').length, 1)
+  assert.equal(nodesWithClass(tree, 'tb-composer').length, 0, '进入定时页后不渲染看板输入框')
+
+  buttons(tree).find((b) => textOf(b).trim() === '+ 新建定时 SOP').props.onClick()
+  tree = await rendered.instance.run()
+  const titleInput = collect(tree).find((n) => n.type === 'input' && String(n.props.placeholder || '').includes('SOP 名称'))
+  assert.ok(titleInput)
+  titleInput.props.onChange({ target: { value: '每 30 分钟巡检 SOP' } })
+  const noteArea = collect(tree).find((n) => n.type === 'textarea')
+  noteArea.props.onChange({ target: { value: '检查接口健康并汇报' } })
+  tree = await rendered.instance.run()
+  buttons(tree).find((b) => textOf(b).trim() === '保存定时任务').props.onClick()
+  await new Promise((r) => setTimeout(r, 10))
+  tree = await rendered.instance.run()
+
+  assert.ok(harness.rpcCalls.some((c) => c.endpoint === 'add-schedule' && c.payload.title === '每 30 分钟巡检 SOP'))
+  assert.equal(nodesWithClass(tree, 'tb-schedule-card').length, 1)
+  assert.ok(includesText(tree, '每 30 分钟'))
+
+  // 立即执行、暂停、删除全流程
+  buttons(tree).find((b) => textOf(b).trim() === '立即执行').props.onClick()
+  await new Promise((r) => setTimeout(r, 10))
+  tree = await rendered.instance.run()
+  assert.ok(harness.rpcCalls.some((c) => c.endpoint === 'run-schedule' && c.payload.id === 's-1'))
+  assert.ok(includesText(tree, '最近任务 t-99'))
+
+  buttons(tree).find((b) => textOf(b).trim() === '暂停').props.onClick()
+  await new Promise((r) => setTimeout(r, 10))
+  tree = await rendered.instance.run()
+  assert.ok(harness.rpcCalls.some((c) => c.endpoint === 'update-schedule' && c.payload.enabled === false))
+
+  buttons(tree).find((b) => textOf(b).trim() === '删除').props.onClick()
+  await new Promise((r) => setTimeout(r, 10))
+  tree = await rendered.instance.run()
+  assert.equal(nodesWithClass(tree, 'tb-schedule-card').length, 0)
 })

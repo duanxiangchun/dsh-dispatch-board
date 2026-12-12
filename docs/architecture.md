@@ -858,6 +858,10 @@ Content-Type: application/json
 | `mcp` | Streamable HTTP JSON-RPC 2.0（非标准 RPC 信封） | JSON-RPC 2.0 响应 | **v0.6.0 / v0.7.0**：内置 MCP Server 端点（`POST /taskboard/mcp`，仅限 loopback），暴露 `dispatch_worker` / `wait_tasks` / `get_task` / `list_tasks` / `followup_worker` / `merge_worktree` / `switch_worker_model` 7 个工具；同时附带零依赖 stdio 桥接脚本 `bin/mcp-stdio.mjs` |
 | `list-models` | `{}` | `{groups: ModelGroup[], current: WorkerModel\|null}` | **v0.7.0 / v0.7.1**：读取 `ctx.llm.listProviders()` / `listModels()` / `resolveModelInfo()` 返回当前 DSH 可用模型目录（按 provider 分组，含各模型可选思考强度 `reasoning.efforts` / `defaultEffort`）以及看板当前配置的 `config.workerModel` |
 | `switch-worker-model` | `{provider?, model?, reasoningEffort?, clear?, taskId?, interruptRunning?}` | `{workerModel, applied, interrupted, totalLive, errors}` | **v0.7.0**：设置/清除看板全局 `config.workerModel`，并立即同步到所有在跑 Worker（含组长派出的 `subagent` 与直连 Worker）；正常在跑的 Worker 下一步请求自动切过去，正在 `llm/retry` 重试卡死的 Worker（或传入 `interruptRunning:true` 时全部在跑 Worker）自动 `cancel({keepInbox:true}) + followup` 原地无缝续跑 |
+| `add-schedule` | `{title, note?, cwd?, sessionId?, kind?, intervalMinutes?, dailyTime?, executionMode?, enabled?, skipIfActive?}` | `{schedule}` | **v0.8.0**：新建定时 SOP 任务（支持 `interval` 每隔 N 分钟 / `daily` 每天固定 `HH:MM`、`lead` 组长派单 / `direct-worker` 直连纯 Worker、以及 `skipIfActive` 防堆积开关） |
+| `update-schedule` | `{id, patch \| ...fields}` | `{schedule}` | **v0.8.0**：修改定时 SOP 的标题、SOP 正文、周期、启用/暂停状态、防堆积开关或执行方式，自动重算 `nextRunAt` |
+| `delete-schedule` | `{id}` | `{deleted}` | **v0.8.0**：删除指定定时 SOP（不影响已经生成的历史任务卡） |
+| `run-schedule` | `{id}` | `{schedule, task, skipped?, reason?}` | **v0.8.0**：无视下次触发时间与暂停状态，立即按该 SOP 触发一次建卡/直连执行，并刷新 `lastRunAt` / `nextRunAt` / `runCount` |
 
 ### 3.1.1 主会话 / 工作区组长端点（v0.2.0）
 
@@ -918,6 +922,7 @@ LeadRef        = { key: string, cwd: string, sessionId: string, title: string, l
     "workerModel": null                     // v0.7.0：全局 Worker 模型（null = 跟随组长/默认；或 {provider, model, reasoningEffort?}）
   },
   "tasks": [ Task… ],                       // 全部状态，client 自己分组
+  "schedules": [ Schedule… ],               // v0.8.0：定时 SOP 计划列表（持久化于 board.json）
   "poll": {
     "running": true,                        // 定时器是否在跑
     "lastRunAt": "…ISO…" | null,
@@ -2805,3 +2810,15 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   - `LeadBar` 不再渲染「主会话」（未绑定 / 把当前对话设为主会话 / 换绑 / 解除绑定）单元格，只保留真正高频使用的工作区组长状态（在线/离线/已归档 + 打开/创建组长）；
   - 右侧栏看板把本工作区组长胶囊（`.tb-leads-inline`）直接合并到顶部「任务看板」标题旁边，省去整行独立状态栏；平台看板仅在存在工作区组长时展示精简组长条（后端 `bind-main-session` / `clear-main-session` RPC 保持兼容不破坏）。
   `package.json` 0.7.3 → 0.7.4（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.8.0（定时 SOP 任务调度中心 + 独立「设置 / 定时」全页视图）：
+  ① **定时 SOP 引擎（`lib/index.js`）**：
+    - `board.json` 顶层新增 `nextScheduleId` 与 `schedules[]`，任务卡新增可选 `scheduleId` 与 `source: 'schedule'`；
+    - 支持两种触发周期：**每隔 N 分钟**（`kind: 'interval'`，1..10080 分钟）与 **每天固定时间**（`kind: 'daily'`，本地时区 `HH:MM`），以及两种执行方式（默认 `lead` 建卡交工作区组长派单，`direct-worker` 直连纯 Worker 执行）；
+    - 内置 `skipIfActive` 防堆积保护（上轮任务仍在 `todo`/`doing` 时跳过本轮并顺延周期）与休眠/重启单次防风暴补跑（错过多个周期只触发 1 次并重锚未来 `nextRunAt`）；
+    - 新增 4 个标准 RPC 端点：`add-schedule`、`update-schedule`、`delete-schedule`、`run-schedule`（支持手动「立即执行」调试 SOP），并在 `tick()` 周期中自动驱动到期计划。
+  ② **独立页面视图（`lib/client.js`）**：
+    - 看板顶栏引入页面视图切换（`board` / `schedules` / `settings`）：点击「设置」或「定时」进入**独立完整页面**（不再把看板列挤到下面），提供「← 返回看板」按钮或再次点击高亮按钮返回；
+    - 「看板设置」页重新梳理为三大独立区块卡片（调度与 Worker 执行、归档自动清理、MCP 接入）；
+    - 新增「定时 SOP」独立管理页，支持新建/编辑定时 SOP（快捷周期预设、固定时间选择、执行方式选择、完整 SOP 文本编辑并支持贴图、防堆积开关）、一键立即执行、暂停/启用、查看下次执行时间与跳转最近一次生成的任务详情。
+  `package.json` 0.7.4 → 0.8.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
