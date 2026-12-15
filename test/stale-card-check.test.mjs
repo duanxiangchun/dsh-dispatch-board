@@ -14,6 +14,7 @@ import {
   createEmptyBoard,
   inspectIdleDoingCards,
   normalizeConfig,
+  taskHasInFlightSubtasks,
   workspaceKeyForCwd,
 } from '../lib/index.js'
 
@@ -240,8 +241,64 @@ test('v0.8.3 未绑定 workerSessionId 但组长名下有在跑子 Agent 时不�
 
     const res = await inspectIdleDoingCards(rt, { now: t0 + 10 * 60 * 1000 })
     assert.equal(res.nudged, 0)
+    assert.equal(res.offlineLeads, 1)
     assert.equal(leadA.received.length, 0)
     assert.equal(createCalled, 0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.11.2 巡检回归修复：子卡全 done 未归档的父卡必须检出；UUID 组长兜底查找；不被他卡在跑 Worker 遮蔽', async () => {
+  const runningOtherWorker = 'worker-for-other-card'
+  const ctxExtras = {
+    subagents: {
+      listDescendants: async (parentId) =>
+        parentId === 'lead-a' ? [{ id: runningOtherWorker, name: 'other-slice' }] : [],
+    },
+  }
+  const { root, workDirA, workDirB, rt, makeAgent, leadA, leadB } = createWatchdogRuntime(ctxExtras)
+  try {
+    const t0 = new Date(2026, 11, 15, 21, 0, 0, 0).getTime()
+
+    // 1) 父卡名下 2 张子卡全部处于 done（未归档）→ 父卡停在 doing 超过 5 分钟必须被检出！
+    const parentDoneSubs = addTask(rt.state, { title: 'UI 自动化语义消歧父卡', cwd: workDirA }, t0)
+    applyTaskUpdate(rt.state, parentDoneSubs.id, { status: 'doing' }, t0)
+    parentDoneSubs.updatedAt = new Date(t0).toISOString()
+
+    const sub1 = addTask(rt.state, { title: '切片 A', cwd: workDirA, parentTaskId: parentDoneSubs.id }, t0)
+    applyTaskUpdate(rt.state, sub1.id, { status: 'doing' }, t0)
+    applyTaskUpdate(rt.state, sub1.id, { status: 'done', result: 'ok' }, t0)
+    const sub2 = addTask(rt.state, { title: '合并验证', cwd: workDirA, parentTaskId: parentDoneSubs.id }, t0)
+    applyTaskUpdate(rt.state, sub2.id, { status: 'doing' }, t0)
+    applyTaskUpdate(rt.state, sub2.id, { status: 'done', result: 'ok' }, t0)
+
+    assert.equal(taskHasInFlightSubtasks(rt.state, parentDoneSubs.id), false)
+
+    // 2) 另一张正在跑的卡片绑定了 runningOtherWorker，不得遮蔽未绑定 workerSessionId 的 parentDoneSubs
+    const otherActive = addTask(rt.state, { title: '另一张正在跑的卡', cwd: workDirA }, t0)
+    applyTaskUpdate(rt.state, otherActive.id, { status: 'doing' }, t0)
+    makeAgent(runningOtherWorker, workDirA, 'running')
+    otherActive.workerSessionId = runningOtherWorker
+    otherActive.workerRunState = 'running'
+    otherActive.updatedAt = new Date(t0).toISOString()
+
+    // 3) repo-b 组长以 UUID key 存在 config.workspaceLeads（而 workspaceKeyForCwd 退回路径），仍能按归一化 cwd 找到 leadB
+    rt.state.config.workspaceLeads = {
+      [workspaceKeyForCwd(rt.ctx, workDirA)]: { sessionId: leadA.id, cwd: workDirA, title: 'repo-a' },
+      'uuid-ws-b-9999': { sessionId: leadB.id, cwd: workDirB, title: 'repo-b' },
+    }
+    const orphanB = addTask(rt.state, { title: 'UUID 工作区遗留卡', cwd: workDirB }, t0)
+    applyTaskUpdate(rt.state, orphanB.id, { status: 'doing' }, t0)
+    orphanB.updatedAt = new Date(t0).toISOString()
+
+    const res = await inspectIdleDoingCards(rt, { now: t0 + 6 * 60 * 1000 })
+    assert.equal(res.nudged, 2)
+    assert.deepEqual(res.taskIds.sort(), [parentDoneSubs.id, orphanB.id].sort())
+    assert.equal(leadA.received.length, 1)
+    assert.match(leadA.received[0].content[0].text, /名下 2 张子卡已全部完成但父卡未收尾/)
+    assert.equal(leadB.received.length, 1)
+    assert.match(leadB.received[0].content[0].text, /UUID 工作区遗留卡/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

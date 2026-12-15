@@ -2907,3 +2907,10 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   - 修复 `.tb-flow-svg` 在宽屏下受 `width:100%` 与默认 `preserveAspectRatio` 影响导致拖动节点时其余贝塞尔连线偏移/错位的问题：`<svg>` 改为 1:1 严格锁定 `stageW × stageH` 像素尺寸（`left:0;top:0` + `preserveAspectRatio="none"`），确保所有连线端点与节点端口像素级对齐；
   - 修复独立子页面（`.tb-subpage`）缺少 `overflow-y:auto` 导致 SOP 编辑器「保存 / 取消」按钮溢出并遮挡底部页脚的问题，同时移除 SOP / 定时列表下方冗余提示文案，整体留白更清爽。
   `package.json` 0.11.0 → 0.11.1（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.11.2（修复闲置「进行中」卡片巡检 4 处漏检逻辑缺陷）：
+  - **父卡子卡全 `done` 却被永久跳过（核心修复）**：`inspectIdleDoingCards` 原先误用 `taskHasActiveSubtasks`（把 `status !== 'archived'` 含 `done` 的子卡都算作「活跃」），导致并行拆片子卡全部完成进入「已完成」但未归档时，卡在「进行中」的父卡会被自动与手动巡检永久跳过。新增 `taskHasInFlightSubtasks`（仅把 `todo` / `doing` 子卡视为在途），并在巡检文案中明确提示「名下 N 张子卡已全部完成但父卡未收尾」；
+  - **工作区组长兜底查找**：`inspectIdleDoingCards` 解析组长时新增按归一化 `cwd` 匹配 `config.workspaceLeads` 以及扫描在线 `taskboard-dispatch` 根会话的兜底逻辑，避免工作区 key 不一致或 `dispatchedSessionId` 指向旧归档会话时漏掉在线组长；
+  - **未绑定卡片不被其他卡片的在跑 Worker 遮蔽**：检查未绑定 `workerSessionId` 的 `doing` 卡片时，排除已明确绑定到其他 `doing` 卡片的子 Agent，防止并行执行时掩盖闲置卡；
+  - **补齐 30 秒卡住提醒与 5 分钟巡检衔接 + 平台看板手动巡检修复**：若 `reconcileOrphanedDoingTasks` 在 30 秒时提醒过但卡片静置超过 `staleCheckMinutes` 仍未变动，允许闲置巡检再跟进 1 次；修复平台看板 `checkStaleCards` 误引用不存在的 `cwdForHint` 变量，并在手动「立即巡检」发现闲置卡但组长离线时返回 `offlineLeads` 明确提示。
+  `package.json` 0.11.1 → 0.11.2（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
