@@ -2914,3 +2914,9 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   - **未绑定卡片不被其他卡片的在跑 Worker 遮蔽**：检查未绑定 `workerSessionId` 的 `doing` 卡片时，排除已明确绑定到其他 `doing` 卡片的子 Agent，防止并行执行时掩盖闲置卡；
   - **补齐 30 秒卡住提醒与 5 分钟巡检衔接 + 平台看板手动巡检修复**：若 `reconcileOrphanedDoingTasks` 在 30 秒时提醒过但卡片静置超过 `staleCheckMinutes` 仍未变动，允许闲置巡检再跟进 1 次；修复平台看板 `checkStaleCards` 误引用不存在的 `cwdForHint` 变量，并在手动「立即巡检」发现闲置卡但组长离线时返回 `offlineLeads` 明确提示。
   `package.json` 0.11.1 → 0.11.2（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.11.3（任务卡片与详情实时显示运行耗时 / 完成总耗时）：
+  - 「进行中（`doing`）」卡片操作行右侧实时展示已运行时长（如 `已运行 1分24秒` / `已运行 1小时05分`），仅当存在进行中任务时启轻量 1 秒本地时钟刷新（走 `ctx.interval`，零额外 RPC，无进行中任务时不启定时器）；
+  - 「已完成（`done`）」与「已归档（`archived`）」卡片（具备 `startedAt` 与 `finishedAt` 时）在操作行右侧展示总耗时（如 `耗时 2分18秒`），复用操作行右侧留白，不增加卡片高度；
+  - 任务详情浮层时间线同步增加「运行时长 / 总耗时」行。
+  `package.json` 0.11.2 → 0.11.3（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。

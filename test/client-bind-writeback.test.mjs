@@ -38,6 +38,7 @@ test('t-92 回归守卫：answerDraft / answerError 等 bind 字段在两份看�
     'boardBindRef.current.modelCatalog',
     'boardBindRef.current.retryingSessions',
     'boardBindRef.current.sessionModels',
+    'boardBindRef.current.clockMs',
     'boardBindRef.current.answerDraft',
     'boardBindRef.current.answerError',
   ]

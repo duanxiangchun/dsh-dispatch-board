@@ -1565,7 +1565,7 @@ test('PlatformBoard：卸载后重新挂载（去别的会话再点回看板）�
 
   // 卸载 = 左侧菜单切到别的会话（main 槽位换页）：执行第一个实例的 effect cleanup
   //（aliveRef=false、停掉轮询），本地 state 随实例丢弃。
-  assert.equal(harness.intervals.length, 1, '卸载前应已注册轮询定时器（否则下面的 0 是空过）')
+  assert.ok(harness.intervals.length >= 1, '卸载前应已注册轮询定时器（否则下面的 0 是空过）')
   first.instance.unmount()
   assert.equal(harness.intervals.length, 0, '卸载必须停掉实例注册的轮询定时器（effect cleanup 真的执行了）')
 
@@ -5217,4 +5217,76 @@ test('v0.11.0 可视化 SOP 流程图编辑器：拖拽卡片、端口连线、�
   assert.ok(addCall.payload.graph && addCall.payload.graph.nodes.length >= 2, '流程图模式下保存应附带 graph 结构')
   assert.equal(nodesWithClass(tree, 'tb-flow-strip').length, 1, 'SOP 列表卡片展示迷你流程链条预览')
   assert.ok(nodesWithClass(tree, 'tb-flow-chip').length >= 2, '迷你流程链条渲染各节点卡片')
+})
+
+test('v0.11.3 任务卡片与详情实时显示运行耗时 / 完成总耗时（走 ctx.interval 1s，零 window.setInterval）', async () => {
+  const now = Date.now()
+  const doingStart = new Date(now - 95 * 1000).toISOString() // 1分35秒前开始
+  const doneStart = new Date(now - 5 * 60 * 1000).toISOString()
+  const doneEnd = new Date(now - 5 * 60 * 1000 + 138 * 1000).toISOString() // 2分18秒
+
+  const snap = runningSnapshot({
+    tasks: [
+      {
+        id: 't-1',
+        title: '待开始任务无耗时',
+        status: 'todo',
+        cwd: WS_A,
+        createdAt: doneStart,
+        updatedAt: doneStart,
+      },
+      {
+        id: 't-2',
+        title: '正在运行的任务',
+        status: 'doing',
+        cwd: WS_A,
+        startedAt: doingStart,
+        createdAt: doingStart,
+        updatedAt: doingStart,
+      },
+      {
+        id: 't-3',
+        title: '已完成的任务',
+        status: 'done',
+        cwd: WS_A,
+        startedAt: doneStart,
+        finishedAt: doneEnd,
+        createdAt: doneStart,
+        updatedAt: doneEnd,
+      },
+    ],
+  })
+  const harness = createHarness({ snapshot: snap, sessionCwd: WS_A })
+  const rendered = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
+  const tree = rendered.tree
+
+  // 1) todo 卡片不显示耗时；doing 显示实时「已运行」；done 显示「耗时 2分18秒」
+  const todoCard = cardByTitle(tree, '待开始任务无耗时')
+  const doingCard = cardByTitle(tree, '正在运行的任务')
+  const doneCard = cardByTitle(tree, '已完成的任务')
+  assert.equal(nodesWithClass(todoCard, 'tb-card-duration').length, 0, 'todo 卡片不渲染耗时')
+
+  const doingDur = nodesWithClass(doingCard, 'tb-card-duration')[0]
+  assert.ok(doingDur, 'doing 卡片应在操作行右侧渲染实时耗时')
+  assert.equal(doingDur.props['data-running'], 'true')
+  assert.match(textOf(doingDur), /已运行 1分3[5-9]秒/)
+
+  const doneDur = nodesWithClass(doneCard, 'tb-card-duration')[0]
+  assert.ok(doneDur, 'done 卡片应在操作行右侧渲染总耗时')
+  assert.equal(doneDur.props['data-running'], 'false')
+  assert.equal(textOf(doneDur).trim(), '耗时 2分18秒')
+
+  // 2) 不改变卡片两段结构（标题 + 操作行），不增加高度
+  assert.equal(doingCard.children.length, 2)
+  assert.equal(doneCard.children.length, 2)
+
+  // 3) 存在 doing 任务时通过 ctx.interval 注册 1000ms 时钟，不调 window.setInterval
+  assert.ok(harness.intervals.some((it) => it.ms === 1000), '存在 doing 任务时应通过 ctx.interval 启动 1s 时钟')
+  assert.equal(harness.windowCounters.setInterval, 0, '不直接调用 window.setInterval')
+
+  // 4) 点开详情浮层时间线里也包含「运行耗时」行
+  buttons(doneCard).find((b) => textOf(b).trim() === '详情').props.onClick()
+  const detailTree = await rendered.instance.run()
+  assert.ok(includesText(detailTree, '运行耗时'), '详情时间线展示运行耗时行')
+  assert.ok(includesText(detailTree, '2分18秒'), '详情时间线展示准确耗时')
 })
