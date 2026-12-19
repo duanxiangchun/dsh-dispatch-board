@@ -1104,7 +1104,11 @@ test('BoardTab（宽栏）：fullscreen 时用 .tb-board 四列，页脚含 boar
   settingsBtn.props.onClick()
   const expanded = await instance.run()
   const selects = collect(expanded).filter((node) => node.type === 'select')
-  assert.equal(selects.length, 4, 'poll-interval + dispatch-mode + stale-check + worker-model selects inside settings panel')
+  assert.equal(
+    selects.length,
+    6,
+    'poll-interval + dispatch-mode + worktree-isolation + worktree-merge-mode + stale-check + worker-model selects inside settings panel',
+  )
   const dispatchSelect = selects.find((node) => node.props['aria-label'] === '派发到')
   assert.ok(dispatchSelect, 'dispatch-mode select must render inside settings panel')
   const modeValues = collect(dispatchSelect)
@@ -4611,38 +4615,57 @@ test('v0.4.0 前置依赖 UI：详情浮层展示前置依赖进度并支持点�
   assert.ok(textOf(box).includes('梳理看板数据模型'), '点击前置依赖条目应跳转到该前置任务的详情')
 })
 
-test('v0.5.0 Git Worktree UI：设置面板支持切换 Worktree 并发隔离开关，任务详情展示隔离工作树分支与路径', async () => {
+test('v0.5.0/v0.12.0 Git Worktree UI：三档隔离策略与合入方式下拉、卡片未合入徽标、详情一键合入/丢弃按钮', async () => {
   const snapshot = makeSnapshot()
   snapshot.tasks[3].worktreePath = 'C:\\dsh\\storages\\dsh-taskboard\\worktrees\\repo\\t-4'
   snapshot.tasks[3].worktreeBranch = 'taskboard/t-4'
   const harness = createHarness({ snapshot, sessionCwd: WS_A })
   const { tree, instance } = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
 
-  // 1) 打开「设置」面板，切换「Git Worktree 并发隔离」按钮 → 发送 set-config { worktreeIsolation: false }
+  // 卡片挂「未合入」提示条（正常卡片不渲染）
+  assert.equal(nodesWithClass(tree, 'tb-card-wt').length, 1)
+  assert.ok(textOf(nodesWithClass(tree, 'tb-card-wt')[0]).includes('未合入'))
+
+  // 1) 打开「设置」面板，切换隔离策略 → off，切换合入方式 → commit
   const settingsBtn = buttons(tree).find((node) => textOf(node).trim() === '设置')
   assert.ok(settingsBtn)
   settingsBtn.props.onClick()
   let next = await instance.run()
   const panel = nodesWithClass(next, 'tb-settings')[0]
   assert.ok(panel)
-  assert.ok(textOf(panel).includes('Git Worktree 并发隔离'))
-  const wtToggleBtn = buttons(panel).find((node) => textOf(node).includes('真并发隔离'))
-  assert.ok(wtToggleBtn, '默认应显示已启用（真并发隔离）按钮')
-  wtToggleBtn.props.onClick()
+  const isoSelect = collect(panel).find((n) => n.type === 'select' && n.props['aria-label'] === 'Git Worktree 隔离策略')
+  assert.ok(isoSelect)
+  isoSelect.props.onChange({ target: { value: 'off' } })
   await settle()
   const cfgCall = harness.rpcCalls.find(
-    (call) => call.endpoint === 'set-config' && Object.prototype.hasOwnProperty.call(call.payload, 'worktreeIsolation'),
+    (call) => call.endpoint === 'set-config' && call.payload.worktreeIsolationMode === 'off',
   )
   assert.ok(cfgCall)
-  assert.deepEqual(Object.assign({}, cfgCall.payload), { worktreeIsolation: false })
+  assert.equal(cfgCall.payload.worktreeIsolation, false)
 
-  // 2) 返回看板后打开带 worktreePath 的任务详情 → 基本信息展示隔离工作树分支与路径
+  const mergeSelect = collect(panel).find((n) => n.type === 'select' && n.props['aria-label'] === '工作树合入方式')
+  assert.ok(mergeSelect)
+  mergeSelect.props.onChange({ target: { value: 'commit' } })
+  await settle()
+  assert.ok(harness.rpcCalls.some((call) => call.endpoint === 'set-config' && call.payload.worktreeMergeMode === 'commit'))
+
+  // 2) 返回看板后打开带 worktreePath 的任务详情 → 基本信息展示隔离工作树 + 合入/丢弃按钮
   buttons(next).find((node) => textOf(node).trim() === '← 返回看板').props.onClick()
   next = await instance.run()
   next = await openDetailByTitle(instance, next, '打通宿主 RPC')
   const box = detailBox(next)
   assert.ok(textOf(box).includes('隔离工作树'))
   assert.ok(textOf(box).includes('taskboard/t-4'))
+  const mergeBtn = buttons(box).find((node) => textOf(node).trim() === '合入主工作区')
+  const discardBtn = buttons(box).find((node) => textOf(node).trim() === '丢弃工作树')
+  assert.ok(mergeBtn && discardBtn, '详情浮层提供一键合入与丢弃工作树按钮')
+  mergeBtn.props.onClick()
+  await settle()
+  assert.ok(
+    harness.rpcCalls.some(
+      (call) => call.endpoint === 'merge-worktree' && call.payload.id === 't-4' && call.payload.discardOnly === false,
+    ),
+  )
 })
 
 

@@ -603,7 +603,9 @@ DSH 的 Agent Teams（`team_task_create` / `team_task_get` / `team_task_list` / 
     "workspaceDraft": "",         // v0.2.3：平台看板「新建行 → 任务所属工作区」选择
                                   // （工作区路径；"" = 未选择，提交保持禁用）
     "archiveRetentionMinutes": 30,// v0.3.6：归档自动删除分钟数（0..10080；0 = 不自动删除）
-    "worktreeIsolation": true     // v0.5.0：Git Worktree 物理并发隔离（默认 true）
+    "worktreeIsolation": true,    // v0.5.0：Git Worktree 隔离总开关（兼容字段，与 worktreeIsolationMode !== 'off' 同步）
+    "worktreeIsolationMode": "auto", // v0.12.0：auto（按需隔离：仅并发写任务时切树，默认）| always | off
+    "worktreeMergeMode": "apply"  // v0.12.0：apply（合入工作区不提交，默认）| commit（一卡一提交）| manual（留分支待审核）
   },
   "tasks": [
     {
@@ -840,7 +842,7 @@ Content-Type: application/json
 | `answer-task` | `{id, answer}` | `{task, sessionId}` | **v0.2.2**：回答 `needsUser` 问题（§1.9）。`answer` 非空 ≤1000；任务已归档 → `conflict`（「任务已归档，不能再回答」，不投递、不写回答）；目标会话按 `dispatchedSessionId` → `askedBy` → `sessionId` 依次尝试（跳过已归档 / 不在线的候选）；followup + `sessions.flush` 成功后清标记并写 `lastAnswer` / `answeredAt`；全部候选不可用 → `conflict`（错误信息列出尝试过的会话），失败**保留**标记与问题，任务 `lastError` 写原因 |
 | `delete-task` | `{id}` | `{deleted:true,id}` | 物理删除（仅限 UI 手动） |
 | `dispatch-now` | `{id}` | `{dispatched, sessionId, task}` | 立即投递一次（不等轮询、无视冷却）；路由按当前 `dispatchMode` |
-| `set-config` | `{pollEnabled?, pollIntervalMs?, dispatchMode?, archiveRetentionMinutes?, worktreeIsolation?}` | `{config}` | 开关 / 间隔 / 派发去处（`workspace-lead` / `new` / `creator` / `auto`）/ 归档保留分钟数（v0.3.6）/ Git Worktree 并发隔离开关（v0.5.0，默认 `true`）；非法 `dispatchMode` 按 `normalizeConfig` 回落默认 `workspace-lead` |
+| `set-config` | `{pollEnabled?, pollIntervalMs?, dispatchMode?, archiveRetentionMinutes?, worktreeIsolation?, worktreeIsolationMode?, worktreeMergeMode?}` | `{config}` | 开关 / 间隔 / 派发去处 / 归档保留分钟数（v0.3.6）/ Worktree 隔离策略（`auto` / `always` / `off`，兼容旧布尔 `worktreeIsolation`）/ Worktree 合入方式（`apply` / `commit` / `manual`，v0.12.0） |
 | `archive-done` | `{}` | `{archived:n}` | 一键把全部 `done` 归档 |
 | `bind-main-session` | `{sessionId}` | `{main: MainSessionRef}` | **v0.2.0**：把会话绑定为主会话（完成回执收件人），持久化 `config.mainSessionId` / `mainSessionTitle` |
 | `clear-main-session` | `{}` | `{ok:true}` | **v0.2.0**：解除主会话绑定（幂等，未绑定也成功） |
@@ -2920,3 +2922,19 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   - 「已完成（`done`）」与「已归档（`archived`）」卡片（具备 `startedAt` 与 `finishedAt` 时）在操作行右侧展示总耗时（如 `耗时 2分18秒`），复用操作行右侧留白，不增加卡片高度；
   - 任务详情浮层时间线同步增加「运行时长 / 总耗时」行。
   `package.json` 0.11.2 → 0.11.3（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.12.0（Git Worktree 全生命周期优化：防丢代码护栏 + UI 合入/丢弃按钮 + 按需隔离 + 一卡一提交/留分支审核 + 孤儿清理）：
+  ① **未合入防丢代码护栏与 UI 显式操作（`lib/index.js` + `lib/client.js`）**：
+    - `applyTaskUpdate` 拦截「仍有非空 `worktreePath` 的任务直接 `doing → done`」（报 `conflict` 提示先合入或丢弃），避免组长忘了调 `taskboard_merge_worktree` 就置完成并在归档时静默丢代码；
+    - 非归档卡片只要 `worktreePath` 非空就在卡片上挂 **`未合入`** / **`合入冲突`** 状态条（`worktreePath` 为空时零占位）；任务详情浮层新增 **「合入主工作区」** 与 **「丢弃工作树」** 一键按钮（复用 `merge-worktree` RPC）。
+  ② **隔离策略升级为三档 `config.worktreeIsolationMode`（`'auto' | 'always' | 'off'`，默认 `'auto'`）**：
+    - `auto`（按需隔离）：组长派发单任务且同工作区无其他在跑任务时直接在主工作区执行（看得到未提交 WIP、零额外开销）；出现并发任务时自动切独立 Worktree 隔离（兼容旧布尔 `worktreeIsolation`：`false → 'off'`、`true → 'always'`）。
+    - 直连 Worker（MCP）仍默认隔离并发任务（显式 `isolateWorktree:false` 或 `worktreeIsolationMode==='off'` 除外）。
+  ③ **合入方式升级为三档 `config.worktreeMergeMode`（`'apply' | 'commit' | 'manual'`，默认 `'apply'`）**：
+    - `apply`：合入主工作区不提交（与旧版一致）；
+    - `commit`：**一卡一提交**——无冲突合入后仅 `git add` + `git commit --only` 该任务改到的文件（`taskboard(<id>): <title>`），绝不误吞主工作区未提交 WIP，解决多任务并行堆积超大未提交 diff 问题；
+    - `manual`：**留分支待审核**——任务完成后保留独立 `taskboard/<id>` 分支不自动合入，卡片标 `未合入`，在详情页按需逐个合入或丢弃。
+  ④ **单卡自动合入收口统一 & 孤儿工作树清理**：
+    - 顶层轮询单卡（`parentTaskId` 为空、非 `manual` 模式）在 Worker 正常结束时也会自动尝试三方合入（仍保持 `doing` 等组长审核置 `done`），消除「聊天派的自动合、看板加的不合」的不一致；
+    - 新增 `pruneOrphanWorktrees(rt)`：清理 `worktrees/` 下不再被任何任务引用且超过 24 小时的孤儿目录与残留分支。
+  `package.json` 0.11.3 → 0.12.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
