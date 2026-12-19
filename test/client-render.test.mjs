@@ -1106,8 +1106,8 @@ test('BoardTab（宽栏）：fullscreen 时用 .tb-board 四列，页脚含 boar
   const selects = collect(expanded).filter((node) => node.type === 'select')
   assert.equal(
     selects.length,
-    6,
-    'poll-interval + dispatch-mode + worktree-isolation + worktree-merge-mode + stale-check + worker-model selects inside settings panel',
+    7,
+    'poll-interval + dispatch-mode + worktree-isolation + worktree-merge-mode + stale-check + long-run-check + worker-model selects inside settings panel',
   )
   const dispatchSelect = selects.find((node) => node.props['aria-label'] === '派发到')
   assert.ok(dispatchSelect, 'dispatch-mode select must render inside settings panel')

@@ -605,7 +605,8 @@ DSH 的 Agent Teams（`team_task_create` / `team_task_get` / `team_task_list` / 
     "archiveRetentionMinutes": 30,// v0.3.6：归档自动删除分钟数（0..10080；0 = 不自动删除）
     "worktreeIsolation": true,    // v0.5.0：Git Worktree 隔离总开关（兼容字段，与 worktreeIsolationMode !== 'off' 同步）
     "worktreeIsolationMode": "auto", // v0.12.0：auto（按需隔离：仅并发写任务时切树，默认）| always | off
-    "worktreeMergeMode": "apply"  // v0.12.0：apply（合入工作区不提交，默认）| commit（一卡一提交）| manual（留分支待审核）
+    "worktreeMergeMode": "apply", // v0.12.0：apply（合入工作区不提交，默认）| commit（一卡一提交）| manual（留分支待审核）
+    "longRunningCheckMinutes": 10 // v0.12.1：耗时提醒巡检阈值（分钟；0 = 关闭，默认 10 分钟；运行/重试超过即提醒组长核查）
   },
   "tasks": [
     {
@@ -842,7 +843,7 @@ Content-Type: application/json
 | `answer-task` | `{id, answer}` | `{task, sessionId}` | **v0.2.2**：回答 `needsUser` 问题（§1.9）。`answer` 非空 ≤1000；任务已归档 → `conflict`（「任务已归档，不能再回答」，不投递、不写回答）；目标会话按 `dispatchedSessionId` → `askedBy` → `sessionId` 依次尝试（跳过已归档 / 不在线的候选）；followup + `sessions.flush` 成功后清标记并写 `lastAnswer` / `answeredAt`；全部候选不可用 → `conflict`（错误信息列出尝试过的会话），失败**保留**标记与问题，任务 `lastError` 写原因 |
 | `delete-task` | `{id}` | `{deleted:true,id}` | 物理删除（仅限 UI 手动） |
 | `dispatch-now` | `{id}` | `{dispatched, sessionId, task}` | 立即投递一次（不等轮询、无视冷却）；路由按当前 `dispatchMode` |
-| `set-config` | `{pollEnabled?, pollIntervalMs?, dispatchMode?, archiveRetentionMinutes?, worktreeIsolation?, worktreeIsolationMode?, worktreeMergeMode?}` | `{config}` | 开关 / 间隔 / 派发去处 / 归档保留分钟数（v0.3.6）/ Worktree 隔离策略（`auto` / `always` / `off`，兼容旧布尔 `worktreeIsolation`）/ Worktree 合入方式（`apply` / `commit` / `manual`，v0.12.0） |
+| `set-config` | `{pollEnabled?, pollIntervalMs?, dispatchMode?, archiveRetentionMinutes?, staleCheckMinutes?, longRunningCheckMinutes?, worktreeIsolation?, worktreeIsolationMode?, worktreeMergeMode?}` | `{config}` | 开关 / 间隔 / 派发去处 / 归档保留 / 闲置巡检 / 耗时提醒巡检（v0.12.1，默认 10 分钟）/ Worktree 隔离策略与合入方式（v0.12.0） |
 | `archive-done` | `{}` | `{archived:n}` | 一键把全部 `done` 归档 |
 | `bind-main-session` | `{sessionId}` | `{main: MainSessionRef}` | **v0.2.0**：把会话绑定为主会话（完成回执收件人），持久化 `config.mainSessionId` / `mainSessionTitle` |
 | `clear-main-session` | `{}` | `{ok:true}` | **v0.2.0**：解除主会话绑定（幂等，未绑定也成功） |
@@ -2938,3 +2939,10 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
     - 顶层轮询单卡（`parentTaskId` 为空、非 `manual` 模式）在 Worker 正常结束时也会自动尝试三方合入（仍保持 `doing` 等组长审核置 `done`），消除「聊天派的自动合、看板加的不合」的不一致；
     - 新增 `pruneOrphanWorktrees(rt)`：清理 `worktrees/` 下不再被任何任务引用且超过 24 小时的孤儿目录与残留分支。
   `package.json` 0.11.3 → 0.12.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.12.1（长耗时任务主动巡检：运行 / 重试超阈值自动提醒组长核查）：
+  - `config` 新增 `longRunningCheckMinutes`（默认 `10` 分钟，范围 `0..1440`，`0` = 关闭），设置页新增 **`耗时提醒巡检`** 下拉（关闭 / 5 / 10 / 15 / 30 / 60 分钟）；
+  - 复用现有 `session/event` 全局监听记录各 Worker 最后活跃时间与首次重试时间（纯内存、零额外开销）；
+  - 新增 `inspectLongRunningDoingCards(rt, { now, cwd })` 并接入 `runTick()` 与手动「立即巡检」：正在运行或重试中的卡片（排除 MCP 直连 Worker、`needsUser` 及仍有在途子卡的父卡）一旦已运行时间 ≥ 阈值，即向空闲的工作区组长发送核查提醒（含已运行时长、距上次活跃时长、重试次数/报错摘要与当前生效模型），由组长决定放行、纠偏、停掉或提问；
+  - 严格省 Token：无超时卡零模型调用；同一轮运行最多自动提醒 `MAX_LONG_RUNNING_NUDGES_PER_RUN = 2` 次（间隔 ≥ 1 个阈值周期），不冷启动离线组长。
+  `package.json` 0.12.0 → 0.12.1（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
