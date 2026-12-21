@@ -5,8 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
+  CONFLICT_RENUDGE_INTERVAL_MS,
   DEFAULT_STALE_CHECK_MINUTES,
   DIRECT_WORKER_AUTO_MARK,
+  MAX_CONFLICT_NUDGES_PER_VERSION,
   MAX_STALE_NUDGES_PER_VERSION,
   addTask,
   applyTaskUpdate,
@@ -14,6 +16,7 @@ import {
   createEmptyBoard,
   inspectIdleDoingCards,
   normalizeConfig,
+  notifyLeadOfWorktreeConflict,
   taskHasInFlightSubtasks,
   workspaceKeyForCwd,
 } from '../lib/index.js'
@@ -299,6 +302,49 @@ test('v0.11.2 巡检回归修复：子卡全 done 未归档的父卡必须检出
     assert.match(leadA.received[0].content[0].text, /名下 2 张子卡已全部完成但父卡未收尾/)
     assert.equal(leadB.received.length, 1)
     assert.match(leadB.received[0].content[0].text, /UUID 工作区遗留卡/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.12.2 合入冲突即时通知组长 + 阶梯跟进（30m 第 2 次）+ 仍未解决自动升级 needsUser 防卡 8 小时', async () => {
+  const { root, workDirA, rt, leadA } = createWatchdogRuntime()
+  try {
+    assert.equal(MAX_CONFLICT_NUDGES_PER_VERSION, 2)
+    assert.equal(CONFLICT_RENUDGE_INTERVAL_MS, 30 * 60 * 1000)
+
+    const t0 = new Date(2026, 11, 21, 0, 0, 0, 0).getTime()
+    const conflictCard = addTask(rt.state, { title: '还原话筒原样式', cwd: workDirA }, t0)
+    applyTaskUpdate(rt.state, conflictCard.id, { status: 'doing' }, t0)
+    conflictCard.workerRunState = 'ended'
+    conflictCard.worktreePath = join(root, 'wt', conflictCard.id)
+    conflictCard.worktreeBranch = 'taskboard/' + conflictCard.id
+    conflictCard.lastError = '已合入 2 个无冲突文件；4 个文件冲突需组长处理：QuickChat.tsx'
+    conflictCard.updatedAt = new Date(t0).toISOString()
+
+    // 1) 冲突发生瞬间立刻通知空闲组长（算第 1 次提醒）
+    const immediate = await notifyLeadOfWorktreeConflict(rt, conflictCard, conflictCard.lastError, t0)
+    assert.equal(immediate, true)
+    assert.equal(leadA.received.length, 1)
+    assert.match(leadA.received[0].content[0].text, /合入冲突待处理/)
+    assert.match(leadA.received[0].content[0].text, /还原话筒原样式/)
+
+    // 2) 10 分钟内不重复刷屏
+    const early = await inspectIdleDoingCards(rt, { now: t0 + 10 * 60 * 1000 })
+    assert.equal(early.nudged, 0)
+    assert.equal(early.escalated, 0)
+
+    // 3) 31 分钟后仍未解决 → 第 2 次阶梯提醒组长
+    const second = await inspectIdleDoingCards(rt, { now: t0 + 31 * 60 * 1000 })
+    assert.equal(second.nudged, 1)
+    assert.equal(leadA.received.length, 2)
+
+    // 4) 又过了 31 分钟（62 分钟总计）仍未解决 → 自动升级为 needsUser:true 交给用户拍板，绝不静默卡 8 小时
+    const escalated = await inspectIdleDoingCards(rt, { now: t0 + 62 * 60 * 1000 })
+    assert.equal(escalated.escalated, 1)
+    assert.equal(conflictCard.needsUser, true)
+    assert.match(conflictCard.question, /合入隔离工作树/)
+    assert.equal(conflictCard.questionOptions.length, 3)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

@@ -2946,3 +2946,10 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   - 新增 `inspectLongRunningDoingCards(rt, { now, cwd })` 并接入 `runTick()` 与手动「立即巡检」：正在运行或重试中的卡片（排除 MCP 直连 Worker、`needsUser` 及仍有在途子卡的父卡）一旦已运行时间 ≥ 阈值，即向空闲的工作区组长发送核查提醒（含已运行时长、距上次活跃时长、重试次数/报错摘要与当前生效模型），由组长决定放行、纠偏、停掉或提问；
   - 严格省 Token：无超时卡零模型调用；同一轮运行最多自动提醒 `MAX_LONG_RUNNING_NUDGES_PER_RUN = 2` 次（间隔 ≥ 1 个阈值周期），不冷启动离线组长。
   `package.json` 0.12.0 → 0.12.1（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.12.2（根治合入冲突卡片静默卡死数小时 + 组长即时唤醒与阶梯升级 + 阻塞耗时文案修正）：
+  - **冲突瞬间即时唤醒组长**：自动三方合入遇冲突或异常时（`handleSubagentEnd` / `settleNonAutoWorkerRunState`），新增 `notifyLeadOfWorktreeConflict` 立即通知当前在线且空闲的工作区组长（走 `resolveLeadIdForIdleTask` 多级兜底）；
+  - **30 秒失联/卡住提醒统一走多级组长兜底**：`reconcileOrphanedDoingTasks` 不再仅依赖 `dispatchedSessionId || sessionId`，改为复用 `resolveLeadIdForIdleTask`（跳过已归档会话并匹配 `workspaceLeads`）；
+  - **冲突/未合入卡阶梯跟进与自动升级用户**：普通闲置卡保持 `MAX_STALE_NUDGES_PER_VERSION = 1` 省 Token；但存在未合入工作树冲突的卡最多阶梯提醒 `MAX_CONFLICT_NUDGES_PER_VERSION = 2` 次（间隔 `CONFLICT_RENUDGE_INTERVAL_MS = 30 分钟`），2 次后仍未解决自动置 `needsUser:true` 并附预设决策选项升级提醒用户，彻底杜绝静默卡住 8 小时无人发现；
+  - **修正阻塞卡片耗时文案**：当 `doing` 卡片的 Worker 已结束（`ended`/`failed`）或存在 `lastError` 时，操作行右侧不再误导显示 `已运行 X小时Y分`，改为警示色 **`已阻塞 X小时Y分`**（`data-blocked="true"`）。
+  `package.json` 0.12.1 → 0.12.2（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。

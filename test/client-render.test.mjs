@@ -5313,3 +5313,33 @@ test('v0.11.3 任务卡片与详情实时显示运行耗时 / 完成总耗时（
   assert.ok(includesText(detailTree, '运行耗时'), '详情时间线展示运行耗时行')
   assert.ok(includesText(detailTree, '2分18秒'), '详情时间线展示准确耗时')
 })
+
+test('v0.12.2 阻塞/worker 已结束的 doing 卡片显示「已阻塞」而非「已运行」', async () => {
+  const now = Date.now()
+  const blockedStart = new Date(now - 8 * 3600 * 1000 - 17 * 60 * 1000).toISOString()
+  const snap = runningSnapshot({
+    tasks: [
+      {
+        id: 't-blk',
+        title: '还原话筒原样式',
+        status: 'doing',
+        cwd: WS_A,
+        workerRunState: 'ended',
+        lastError: '已合入 2 个无冲突文件；4 个文件冲突需组长处理',
+        worktreePath: 'C:\\wt\\t-blk',
+        worktreeBranch: 'taskboard/t-blk',
+        startedAt: blockedStart,
+        createdAt: blockedStart,
+        updatedAt: blockedStart,
+      },
+    ],
+  })
+  const harness = createHarness({ snapshot: snap, sessionCwd: WS_A })
+  const rendered = await renderNarrow(harness.componentOf('sidebar.right.pane.tab'), { sessionId: SESSION_A })
+  const blkCard = cardByTitle(rendered.tree, '还原话筒原样式')
+  const dur = nodesWithClass(blkCard, 'tb-card-duration')[0]
+  assert.ok(dur)
+  assert.equal(dur.props['data-running'], 'false')
+  assert.equal(dur.props['data-blocked'], 'true')
+  assert.match(textOf(dur), /已阻塞 8小时1[67]分/)
+})
