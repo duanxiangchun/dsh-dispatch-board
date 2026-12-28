@@ -219,7 +219,8 @@ function createApplyHarness(options = {}) {
 test('client bundle exposes apply/inject and only requires react', () => {
   const { exported, captured } = loadClient()
   assert.equal(typeof exported.apply, 'function')
-  assert.deepEqual([...exported.inject], ['slots', 'connection', 'timer', 'locale'])
+  // DSH 0.4.0-rc.1 将 timer 更名为 std:timer，客户端不硬依赖 timer 以同时兼容 0.2.2 / 0.3.x / 0.4.x
+  assert.deepEqual([...exported.inject], ['slots', 'connection', 'locale'])
   assert.equal(captured.id, 'dsh-dispatch-board')
 })
 

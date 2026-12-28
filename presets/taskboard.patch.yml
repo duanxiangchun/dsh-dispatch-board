@@ -266,21 +266,16 @@
           # 委派：只有 spawn（fork 不能换 preset，子 Agent 会继承组长口径，故不提供）。
           # agentPreset: taskboard-worker 让子 Agent 拿到执行工具集与 worker 口径；
           # maxDepth: 1 保证子 Agent 不能再往下派。
-          - id: delegation
-            name: cordis:group
-            group: true
-            isolate:
-              workflowEngine: true
+          # DSH 0.4.0-rc.1 起移除 workflowEngine 与 delegation 隔离组，直接挂在 plugins 下兼容 0.2.2 / 0.3.x / 0.4.x。
+          - id: tool-subagent-control
+            name: '@deepseek-ai/dsh-tool-subagent-control'
+          - id: tool-subagent
+            name: '@deepseek-ai/dsh-tool-subagent'
             config:
-              - id: tool-subagent-control
-                name: '@deepseek-ai/dsh-tool-subagent-control'
-              - id: tool-subagent
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: spawn
-                  toolName: subagent
-                  agentPreset: taskboard-worker
-                  maxDepth: 1
+              provider: spawn
+              toolName: subagent
+              agentPreset: taskboard-worker
+              maxDepth: 1
 
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'

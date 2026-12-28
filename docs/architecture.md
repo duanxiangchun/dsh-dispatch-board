@@ -2953,3 +2953,11 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   - **冲突/未合入卡阶梯跟进与自动升级用户**：普通闲置卡保持 `MAX_STALE_NUDGES_PER_VERSION = 1` 省 Token；但存在未合入工作树冲突的卡最多阶梯提醒 `MAX_CONFLICT_NUDGES_PER_VERSION = 2` 次（间隔 `CONFLICT_RENUDGE_INTERVAL_MS = 30 分钟`），2 次后仍未解决自动置 `needsUser:true` 并附预设决策选项升级提醒用户，彻底杜绝静默卡住 8 小时无人发现；
   - **修正阻塞卡片耗时文案**：当 `doing` 卡片的 Worker 已结束（`ended`/`failed`）或存在 `lastError` 时，操作行右侧不再误导显示 `已运行 X小时Y分`，改为警示色 **`已阻塞 X小时Y分`**（`data-blocked="true"`）。
   `package.json` 0.12.1 → 0.12.2（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.13.0（全面适配 DeepSeek Harness `0.4.0-rc.1`，同时保持 `0.2.2` / `0.3.x` / `0.4.x` 向下兼容）：
+  - **修复 `timer` → `std:timer` 更名导致 Host 与 Client 均无法激活（核心修复）**：DSH `0.4.0-rc.1`（`@deepseek-ai/cordis-plugin-timer@1.4.0`）将服务名由 `timer` 改为 `std:timer`，导致原顶层声明 `inject: ['timer']` 的 Host 与 Client 在 0.4 上永久处于 `pending (waiting for service: timer)`。现移除顶层 `timer` 硬依赖（Host `inject = []`、Client `inject = ['slots', 'connection', 'locale']`），定时器优先读取 `ctx.get('std:timer') || ctx.get('timer')` 并回退 `ctx.interval` / 原生定时器（由 `ctx.effect` / `useEffect` 托管清理），在 0.2.2 / 0.3.x / 0.4.x 上均零告警激活；
+  - **适配 `Workspace.path` 移除与 Environment 模型（核心修复）**：DSH `0.4.0-rc.1` 的 `Workspace` 记录不再携带 `path`，改由 `workspace.defaultEnvironmentId` 指向 `workspaceRegistry.environments`。新增 `workspaceMainPath` / `workspaceDirectoryPaths` 并在 `listWorkspaces`、`workspaceIdForCwd`、`workspacePathForCwd` 全面接入：优先读旧版 `workspace.path`，缺失时读 `environments.mainDirectory(defaultEnvironmentId)` 与 `environments.get(defaultEnvironmentId).resources`（同时支持 0.4 多目录环境匹配）；
+  - **修复 `agents.roots()` 移除导致在线根会话视图缺失**：DSH `0.3.x` / `0.4.x` 移除了 `AgentRegistry.roots()` 仅保留 `list()`，导致 `snapshot.agents`、`collectRunningSessions`、组长接管校验与闲置巡检组长兜底失效。新增 `isSubagentSession` 与 `listRootAgents`（优先 `agents.roots()`，缺失时用 `agents.list()` 过滤 `origin === 'subagent'` / `delegationDepth > 0`），同步覆盖全部 5 处调用；
+  - **修复 `/taskboard/mcp` 在 DSH 0.3/0.4 Web 鉴权下的 401 拦截**：`webServer.register` 补充 `auth` 规则，仅对 `/taskboard/mcp` 返回 `'anonymous'`（由 `handleHttp` 的 `isLoopbackRequest` 严格校验 TCP 对端 loopback），其余浏览器 RPC 保持 `'required'`；
+  - **同步 0.4 预设结构**：`presets/taskboard.patch.yml` 移除 DSH `0.4.0-rc.1` 已废弃的 `workflowEngine` 隔离组包裹，直接挂载 `tool-subagent-control` 与 `tool-subagent`（与官方 `ptc` / `standard` 预设一致）。
+  `package.json` 0.12.2 → 0.13.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
