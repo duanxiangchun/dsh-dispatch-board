@@ -2972,3 +2972,9 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   - **看板设置 → MCP 接入升级（`lib/client.js`）**：新增「`发给 Agent 一键配置`」页签与「`复制发给 Agent（MCP + 规范记忆）`」主按钮，将当前所选传输模式的 MCP 配置（HTTP JSON / Claude Code 命令 / stdio JSON，自动带实时端口 URL）与「主智能体指挥 + DSH Worker 执行 + 后台 `waitCommand` 无阻塞等待 + 写入 `AGENTS.md` / 记忆」规范打包成一段可直接发给 Antigravity / Claude Code / Cursor 的完整提示词（中英双语），无需再手动补讲分工规则；
   - **MCP 协议内置 `instructions`（`lib/index.js`）**：`initialize` 握手响应新增标准 `instructions` 字段（`MCP_SERVER_INSTRUCTIONS`），即便只手工粘贴了裸 MCP JSON，支持 MCP `instructions` 的客户端也会在建连后自动获知分工与无阻塞等待规范。
   `package.json` 0.13.1 → 0.13.2（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.13.3（MCP 直连 Worker 任务归档/删除联动自动归档对应对话 + 对话自动命名）：
+  - **任务归档联动对话归档（`lib/index.js`）**：新增 `archiveDirectWorkerSessions(rt, tasks, extraSessionIds)`，接入单卡归档（`update-task` / `taskboard_update`）、一键归档已完成（`archive-done`）、删除任务（`delete-task`）、到期归档清理（`pruneArchivedBoard` / `set-config`）以及启动期 `workspaceRegistry` 就绪补归档（自动清理升级前已归档的残留直连对话）；调用 `workspaceRegistry.archiveSession(sessionId, { stopActivity: true })`；
+  - **严格安全护栏**：仅作用于 `autoDispatch === 'direct-worker'` 任务，绝不误归档主会话（`mainSessionId`）、任何工作区常驻组长（`workspaceLeads`）、仍被其他未归档任务引用的会话或已归档会话；若任务重开后再调用 `followup_worker`，会自动先调 `workspaceRegistry.unarchiveSession(sessionId)` 恢复；
+  - **直连 Worker 对话自动命名**：`dispatchDirectWorkerTask` 创建会话后尽力调用 `sessionController.rename({ sessionId, title: 't-N <任务标题>' })`（回退 `sessionTitle.rename`），在运行期间左侧栏直接显示任务编号与标题而不再满屏「未命名」。
+  `package.json` 0.13.2 → 0.13.3（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。

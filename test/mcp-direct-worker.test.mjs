@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -12,6 +13,7 @@ import {
   MCP_TOOLS,
   WORKER_PRESET_ID,
   addTask,
+  archiveDirectWorkerSessions,
   buildBackgroundWaitCommand,
   buildSnapshot,
   clearGitRepoInfoCache,
@@ -23,6 +25,7 @@ import {
   handleMcpRpcMessage,
   reconcileOrphanedDoingTasks,
   registerDirectWorkerHooks,
+  registerTools,
   selectReceiptTasks,
   waitDirectTasks,
 } from '../lib/index.js'
@@ -741,6 +744,188 @@ test('v0.13.1 MCP 后台无阻塞等待子命令：parseCliArgs / 分片 waitTas
     assert.ok(timeoutRes.stdout.includes('等待超时'))
   } finally {
     if (server) await new Promise((r) => server.close(r))
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+async function invokeRpc(rt, method, payload = {}) {
+  let rawBody = ''
+  const req = Readable.from([
+    Buffer.from(JSON.stringify({ type: 'client-request', rpcId: 'rpc-1', method, payload }), 'utf8'),
+  ])
+  req.method = 'POST'
+  req.url = '/taskboard/' + method
+  req.headers = { 'content-type': 'application/json', host: '127.0.0.1:3099' }
+  req.socket = { remoteAddress: '127.0.0.1', localPort: 3099 }
+  const res = {
+    statusCode: 200,
+    setHeader() {},
+    end(chunk) {
+      rawBody = chunk ? String(chunk) : ''
+    },
+  }
+  await handleHttp(rt, req, res)
+  assert.equal(res.statusCode, 200)
+  return JSON.parse(rawBody).result
+}
+
+test('v0.13.3 直连 Worker 任务归档/删除联动自动归档对话 + 创建时自动命名 + 安全护栏', async () => {
+  const { root, repoDir, boardFile } = makeTempGitRepo('dsh-tb-mcp-archive-')
+  try {
+    const { rt, liveAgents } = createMockRuntime(boardFile)
+    const renamedCalls = []
+    const archivedCalls = []
+    const unarchivedCalls = []
+    const archivedSessionIds = []
+
+    // 挂载 rename 与 workspaceRegistry mock
+    const origGet = rt.ctx.get
+    const baseController = origGet('sessionController')
+    baseController.rename = async ({ sessionId, title }) => {
+      renamedCalls.push({ sessionId, title })
+      const agent = liveAgents.get(sessionId)
+      if (agent && agent.session && agent.session.header) agent.session.header.title = title
+      return { title }
+    }
+    const workspaceRegistry = {
+      get archivedSessionIds() {
+        return archivedSessionIds
+      },
+      async archiveSession(sessionId, opts) {
+        archivedCalls.push({ sessionId, opts })
+        if (sessionId === 'unknown-sess') throw new Error('WorkspaceUnknownSessionError: unknown session')
+        if (!archivedSessionIds.includes(sessionId)) archivedSessionIds.push(sessionId)
+      },
+      async unarchiveSession(sessionId) {
+        unarchivedCalls.push(sessionId)
+        const idx = archivedSessionIds.indexOf(sessionId)
+        if (idx >= 0) archivedSessionIds.splice(idx, 1)
+      },
+    }
+    rt.ctx.get = (name) => (name === 'workspaceRegistry' ? workspaceRegistry : origGet(name))
+
+    // 1) dispatch_worker 自动命名对话为 `t-N <title>`
+    const d1 = await dispatchDirectWorkerTask(rt, {
+      title: '修复导出按钮样式',
+      prompt: '修复样式',
+      cwd: repoDir,
+      isolateWorktree: false,
+    })
+    assert.equal(renamedCalls.length, 1)
+    assert.deepEqual(renamedCalls[0], { sessionId: d1.workerSessionId, title: 't-1 修复导出按钮样式' })
+
+    // 完成 t-1，并通过 update-task 单卡归档 → 自动归档对话
+    liveAgents.get(d1.workerSessionId).finishTurn('修复完成')
+    const upRes = await invokeRpc(rt, 'update-task', { id: d1.taskId, status: 'archived' })
+    assert.equal(upRes.ok, true)
+    assert.equal(upRes.value.task.status, 'archived')
+    assert.equal(archivedCalls.length, 1)
+    assert.deepEqual(archivedCalls[0], { sessionId: d1.workerSessionId, opts: { stopActivity: true } })
+    assert.ok(archivedSessionIds.includes(d1.workerSessionId))
+
+    // 2) done 任务的对话若被外部归档后再调用 followup_worker，应自动先 unarchiveSession
+    const d2 = await dispatchDirectWorkerTask(rt, {
+      title: '补写单测',
+      prompt: '补单测',
+      cwd: repoDir,
+      isolateWorktree: false,
+    })
+    liveAgents.get(d2.workerSessionId).finishTurn('单测完成')
+    await workspaceRegistry.archiveSession(d2.workerSessionId, { stopActivity: true })
+    assert.ok(archivedSessionIds.includes(d2.workerSessionId))
+    await followupDirectWorkerTask(rt, d2.taskId, '补一个边界用例')
+    assert.deepEqual(unarchivedCalls, [d2.workerSessionId])
+    assert.equal(archivedSessionIds.includes(d2.workerSessionId), false)
+    liveAgents.get(d2.workerSessionId).finishTurn('边界用例已补齐')
+
+    // 3) archive-done 仅自动归档直连 Worker 的对话，不触碰普通组长任务
+    const d2b = await dispatchDirectWorkerTask(rt, {
+      title: '补写文档',
+      prompt: '补文档',
+      cwd: repoDir,
+      isolateWorktree: false,
+    })
+    liveAgents.get(d2b.workerSessionId).finishTurn('文档完成')
+
+    const normalTask = addTask(rt.state, { title: '普通组长任务', cwd: repoDir })
+    normalTask.status = 'done'
+    normalTask.workerSessionId = 'lead-subagent-sess'
+    commitBoard(rt.state, boardFile)
+
+    archivedCalls.length = 0
+    const archDoneRes = await invokeRpc(rt, 'archive-done', {})
+    assert.equal(archDoneRes.ok, true)
+    assert.equal(archDoneRes.value.archived, 3)
+    assert.deepEqual(
+      archivedCalls.map((c) => c.sessionId).sort(),
+      [d2.workerSessionId, d2b.workerSessionId].sort(),
+    )
+    assert.equal(archivedSessionIds.includes('lead-subagent-sess'), false)
+
+    // 3) delete-task 删除直连任务时也自动归档对应对话
+    const d3 = await dispatchDirectWorkerTask(rt, {
+      title: '临时测试任务',
+      prompt: '跑一下',
+      cwd: repoDir,
+      isolateWorktree: false,
+    })
+    archivedCalls.length = 0
+    const delRes = await invokeRpc(rt, 'delete-task', { id: d3.taskId })
+    assert.equal(delRes.ok, true)
+    assert.deepEqual(archivedCalls, [{ sessionId: d3.workerSessionId, opts: { stopActivity: true } }])
+
+    // 4) taskboard_update 模型工具归档直连任务时也联动归档对话
+    const registeredTools = new Map()
+    registerTools({ tools: { register: (def) => registeredTools.set(def.name, def) } }, rt)
+    const d4 = await dispatchDirectWorkerTask(rt, {
+      title: '工具归档测试',
+      prompt: '执行',
+      cwd: repoDir,
+      isolateWorktree: false,
+    })
+    liveAgents.get(d4.workerSessionId).finishTurn('ok')
+    archivedCalls.length = 0
+    await registeredTools.get('taskboard_update').execute({ id: d4.taskId, status: 'archived' })
+    assert.deepEqual(archivedCalls, [{ sessionId: d4.workerSessionId, opts: { stopActivity: true } }])
+
+    // 5) 安全护栏：绝不归档主会话、组长会话、仍被其他未归档任务引用的会话，且忽略 unknown session
+    rt.state.config.mainSessionId = 'main-sess-protected'
+    rt.state.config.workspaceLeads = {
+      ws1: { sessionId: 'lead-sess-protected', title: '组长', cwd: repoDir, createdAt: new Date().toISOString() },
+    }
+    const activeShared = addTask(rt.state, { title: '共享未归档任务', cwd: repoDir })
+    activeShared.status = 'doing'
+    activeShared.autoDispatch = DIRECT_WORKER_AUTO_MARK
+    activeShared.workerSessionId = 'shared-active-sess'
+
+    const fakeArchived = [
+      { id: 't-a', status: 'archived', autoDispatch: DIRECT_WORKER_AUTO_MARK, workerSessionId: 'main-sess-protected' },
+      { id: 't-b', status: 'archived', autoDispatch: DIRECT_WORKER_AUTO_MARK, workerSessionId: 'lead-sess-protected' },
+      { id: 't-c', status: 'archived', autoDispatch: DIRECT_WORKER_AUTO_MARK, workerSessionId: 'shared-active-sess' },
+      { id: 't-d', status: 'archived', autoDispatch: DIRECT_WORKER_AUTO_MARK, workerSessionId: d1.workerSessionId }, // 已归档
+      { id: 't-e', status: 'archived', autoDispatch: DIRECT_WORKER_AUTO_MARK, workerSessionId: 'unknown-sess' },
+      { id: 't-f', status: 'archived', autoDispatch: DIRECT_WORKER_AUTO_MARK, workerSessionId: 'fresh-orphan-sess' },
+    ]
+    archivedCalls.length = 0
+    const guardRes = await archiveDirectWorkerSessions(rt, fakeArchived)
+    assert.deepEqual(guardRes.archived, ['fresh-orphan-sess'])
+    assert.deepEqual(
+      archivedCalls.map((c) => c.sessionId),
+      ['unknown-sess', 'fresh-orphan-sess'],
+    )
+
+    // 6) workspaceRegistry 尚未就绪时暂存 pendingArchiveWorkerSessionIds，就绪后可补归档
+    rt.ctx.get = origGet // 移除 workspaceRegistry
+    const deferred = await archiveDirectWorkerSessions(rt, [
+      { id: 't-g', status: 'archived', autoDispatch: DIRECT_WORKER_AUTO_MARK, workerSessionId: 'deferred-sess-1' },
+    ])
+    assert.deepEqual(deferred.archived, [])
+    assert.equal(rt.pendingArchiveWorkerSessionIds.has('deferred-sess-1'), true)
+
+    rt.ctx.get = (name) => (name === 'workspaceRegistry' ? workspaceRegistry : origGet(name))
+    const drained = await archiveDirectWorkerSessions(rt, [], [...rt.pendingArchiveWorkerSessionIds])
+    assert.deepEqual(drained.archived, ['deferred-sess-1'])
+  } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
