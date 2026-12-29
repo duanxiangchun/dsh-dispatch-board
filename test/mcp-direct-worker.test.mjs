@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -530,6 +530,8 @@ test('v0.6.0 Streamable HTTP MCP 传输与安全检查（POST /taskboard/mcp）+
         'list_tasks',
         'followup_worker',
         'merge_worktree',
+        'update_task',
+        'delete_task',
         'switch_worker_model',
         'list_schedules',
         'save_schedule',
@@ -925,6 +927,211 @@ test('v0.13.3 直连 Worker 任务归档/删除联动自动归档对话 + 创建
     rt.ctx.get = (name) => (name === 'workspaceRegistry' ? workspaceRegistry : origGet(name))
     const drained = await archiveDirectWorkerSessions(rt, [], [...rt.pendingArchiveWorkerSessionIds])
     assert.deepEqual(drained.archived, ['deferred-sess-1'])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.13.4 MCP update_task / delete_task / merge_worktree(markDone) 完整管理阻塞卡片 + 联动归档对话', async () => {
+  const { root, repoDir, boardFile } = makeTempGitRepo('dsh-tb-mcp-v0134-card-')
+  try {
+    const { rt, liveAgents } = createMockRuntime(boardFile)
+    const archivedSessionIds = []
+    const origGet = rt.ctx.get
+    const workspaceRegistry = {
+      get archivedSessionIds() {
+        return archivedSessionIds
+      },
+      async archiveSession(sessionId) {
+        if (!archivedSessionIds.includes(sessionId)) archivedSessionIds.push(sessionId)
+      },
+    }
+    rt.ctx.get = (name) => (name === 'workspaceRegistry' ? workspaceRegistry : origGet(name))
+
+    // 1) 制造冲突阻塞卡，测试防丢护栏（未回收工作树前 update_task 不能直接置 done）
+    const d1 = await dispatchDirectWorkerTask(rt, {
+      title: '冲突阻塞测试 A',
+      prompt: '修改 shared.txt',
+      cwd: repoDir,
+      autoMerge: true,
+    })
+    writeFileSync(join(d1.worktreePath, 'shared.txt'), 'line1\nW1\nline3\n', 'utf8')
+    writeFileSync(join(repoDir, 'shared.txt'), 'line1\nM1\nline3\n', 'utf8')
+    liveAgents.get(d1.workerSessionId).finishTurn('已完成改动')
+
+    const blocked1 = rt.state.tasks.find((t) => t.id === d1.taskId)
+    assert.equal(blocked1.status, 'doing')
+    assert.ok(blocked1.worktreePath)
+    assert.ok(blocked1.lastError)
+
+    const blockedDoneAttempt = await handleMcpRpcMessage(rt, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'update_task', arguments: { id: d1.taskId, status: 'done' } },
+    })
+    assert.equal(blockedDoneAttempt.result.isError, true)
+    assert.ok(blockedDoneAttempt.result.content[0].text.includes('未合入'))
+
+    // 调用 merge_worktree(discardOnly:true) 不传 markDone → 保留 doing 并提示可用 update_task
+    const discardOnlyRes = await handleMcpRpcMessage(rt, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'merge_worktree', arguments: { id: d1.taskId, discardOnly: true } },
+    })
+    assert.equal(discardOnlyRes.result.isError, false)
+    assert.equal(discardOnlyRes.result.structuredContent.cleaned, true)
+    assert.equal(discardOnlyRes.result.structuredContent.task.status, 'doing')
+    assert.ok(discardOnlyRes.result.content[0].text.includes('update_task'))
+
+    // 再通过 MCP update_task 置 done 并写结论 → 成功结卡并自动清空阻塞报错
+    const doneRes = await handleMcpRpcMessage(rt, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'update_task',
+        arguments: { id: d1.taskId, status: 'done', result: '代码已全部合入并验通' },
+      },
+    })
+    assert.equal(doneRes.result.isError, false)
+    assert.equal(doneRes.result.structuredContent.task.status, 'done')
+    assert.equal(doneRes.result.structuredContent.task.lastError, '')
+    assert.equal(doneRes.result.structuredContent.task.result, '代码已全部合入并验通')
+
+    // 通过 MCP update_task 归档 → 联动自动归档对应 Worker 对话
+    const archRes = await handleMcpRpcMessage(rt, {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'update_task', arguments: { id: d1.taskId, status: 'archived' } },
+    })
+    assert.equal(archRes.result.isError, false)
+    assert.equal(archRes.result.structuredContent.task.status, 'archived')
+    assert.equal(archivedSessionIds.includes(d1.workerSessionId), true)
+
+    // 2) merge_worktree(discardOnly:true, markDone:true) 一步丢弃并结卡
+    const d2 = await dispatchDirectWorkerTask(rt, {
+      title: '一步结卡测试 B',
+      prompt: '修改 shared.txt',
+      cwd: repoDir,
+      autoMerge: true,
+    })
+    writeFileSync(join(d2.worktreePath, 'shared.txt'), 'line1\nW2\nline3\n', 'utf8')
+    liveAgents.get(d2.workerSessionId).finishTurn('改动完成')
+    assert.equal(rt.state.tasks.find((t) => t.id === d2.taskId).status, 'doing')
+
+    const oneStepRes = await handleMcpRpcMessage(rt, {
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'merge_worktree', arguments: { id: d2.taskId, discardOnly: true, markDone: true } },
+    })
+    assert.equal(oneStepRes.result.isError, false)
+    assert.equal(oneStepRes.result.structuredContent.task.status, 'done')
+    assert.equal(oneStepRes.result.structuredContent.task.lastError, '')
+
+    // 3) 干净合入阻塞卡：手工对齐冲突文件后重跑 merge_worktree → 自动置 done 并清报错
+    const d3 = await dispatchDirectWorkerTask(rt, {
+      title: '手工解冲突后干净合入 C',
+      prompt: '修改 shared.txt',
+      cwd: repoDir,
+      autoMerge: true,
+    })
+    writeFileSync(join(d3.worktreePath, 'shared.txt'), 'line1\nW3\nline3\n', 'utf8')
+    liveAgents.get(d3.workerSessionId).finishTurn('改动完成')
+    assert.equal(rt.state.tasks.find((t) => t.id === d3.taskId).status, 'doing')
+    // 将工作树冲突文件与主仓对齐后重跑 merge_worktree
+    writeFileSync(join(d3.worktreePath, 'shared.txt'), 'line1\nM1\nline3\n', 'utf8')
+    const cleanMergeRes = await handleMcpRpcMessage(rt, {
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: { name: 'merge_worktree', arguments: { id: d3.taskId } },
+    })
+    assert.equal(cleanMergeRes.result.isError, false)
+    assert.equal(cleanMergeRes.result.structuredContent.conflict, false)
+    assert.equal(cleanMergeRes.result.structuredContent.task.status, 'done')
+    assert.equal(cleanMergeRes.result.structuredContent.task.lastError, '')
+
+    // 4) MCP delete_task 删除废卡并联动归档对话
+    const d4 = await dispatchDirectWorkerTask(rt, {
+      title: '作废卡片 D',
+      prompt: '测试删除',
+      cwd: repoDir,
+      isolateWorktree: false,
+    })
+    const delRes = await handleMcpRpcMessage(rt, {
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'delete_task', arguments: { id: d4.taskId } },
+    })
+    assert.equal(delRes.result.isError, false)
+    assert.equal(delRes.result.structuredContent.deleted, true)
+    assert.equal(rt.state.tasks.some((t) => t.id === d4.taskId), false)
+    assert.equal(archivedSessionIds.includes(d4.workerSessionId), true)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.13.4 monorepo 嵌套依赖软链：多级 node_modules 自动软链 + Worker 临时自建嵌套 frontend/node_modules 软链不触发假冲突', async () => {
+  const { root, repoDir, boardFile } = makeTempGitRepo('dsh-tb-mcp-nested-nm-')
+  try {
+    // 构造深层 monorepo 结构：
+    //  1) bundled-plugins/ui-automation/frontend/node_modules（主仓已有，期望自动软链进工作树）
+    //  2) packages/sub/frontend（主仓无 node_modules，但 Worker 执行期手动建了软链且退出前未删）
+    const nestedExisting = join(repoDir, 'bundled-plugins', 'ui-automation', 'frontend')
+    const nestedManual = join(repoDir, 'packages', 'sub', 'frontend')
+    mkdirSync(nestedExisting, { recursive: true })
+    mkdirSync(nestedManual, { recursive: true })
+    writeFileSync(join(nestedExisting, 'app.js'), 'export const v = 1\n', 'utf8')
+    writeFileSync(join(nestedManual, 'page.js'), 'export const p = 1\n', 'utf8')
+    // 刻意只忽略根 /node_modules，模拟真实仓库中子目录 node_modules 软链可能被 git status 捕获的场景
+    writeFileSync(join(repoDir, '.gitignore'), '/node_modules/\n', 'utf8')
+    git(repoDir, ['add', '.'])
+    git(repoDir, ['commit', '-m', 'add nested frontend subprojects'])
+
+    // 主仓已有嵌套依赖目录（未跟踪）
+    mkdirSync(join(nestedExisting, 'node_modules', 'vue-like'), { recursive: true })
+    writeFileSync(join(nestedExisting, 'node_modules', 'vue-like', 'index.js'), 'export const vue = true\n', 'utf8')
+
+    const { rt, liveAgents } = createMockRuntime(boardFile)
+    const d = await dispatchDirectWorkerTask(rt, {
+      title: '多级前端子项目改造',
+      prompt: '更新 frontend 文件',
+      cwd: repoDir,
+      autoMerge: true,
+    })
+
+    // 1) 主仓已有的 3 级嵌套 node_modules 应已自动软链进工作树
+    const autoLinkedNm = join(d.worktreePath, 'bundled-plugins', 'ui-automation', 'frontend', 'node_modules')
+    assert.equal(lstatSync(autoLinkedNm).isSymbolicLink(), true)
+    assert.equal(existsSync(join(autoLinkedNm, 'vue-like', 'index.js')), true)
+
+    // 2) 模拟 Worker 自己又在另一嵌套目录建了临时 frontend/node_modules 软链且退出前没删
+    const manualLinkedNm = join(d.worktreePath, 'packages', 'sub', 'frontend', 'node_modules')
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    symlinkSync(join(repoDir, 'node_modules'), manualLinkedNm, linkType)
+    assert.equal(lstatSync(manualLinkedNm).isSymbolicLink(), true)
+
+    // Worker 改业务代码后直接结束（不手动删软链）
+    writeFileSync(join(d.worktreePath, 'bundled-plugins', 'ui-automation', 'frontend', 'app.js'), 'export const v = 2\n', 'utf8')
+    writeFileSync(join(d.worktreePath, 'packages', 'sub', 'frontend', 'page.js'), 'export const p = 2\n', 'utf8')
+    liveAgents.get(d.workerSessionId).finishTurn('两处前端已更新')
+
+    // 断言：零假冲突、直接自动合入并变 done、主仓原有依赖完好无损
+    const finalTask = rt.state.tasks.find((t) => t.id === d.taskId)
+    assert.equal(finalTask.status, 'done')
+    assert.equal(finalTask.lastError, '')
+    assert.equal(finalTask.worktreePath, null)
+    assert.equal(readFileSync(join(nestedExisting, 'app.js'), 'utf8').replace(/\r\n/g, '\n'), 'export const v = 2\n')
+    assert.equal(readFileSync(join(nestedManual, 'page.js'), 'utf8').replace(/\r\n/g, '\n'), 'export const p = 2\n')
+    assert.equal(existsSync(join(nestedExisting, 'node_modules', 'vue-like', 'index.js')), true)
+    assert.equal(existsSync(join(repoDir, 'node_modules', 'dummy-pkg', 'index.js')), true)
+    assert.equal(existsSync(join(nestedManual, 'node_modules')), false)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
