@@ -12,6 +12,7 @@ import {
   MCP_TOOLS,
   WORKER_PRESET_ID,
   addTask,
+  buildBackgroundWaitCommand,
   buildSnapshot,
   clearGitRepoInfoCache,
   commitBoard,
@@ -26,7 +27,7 @@ import {
   waitDirectTasks,
 } from '../lib/index.js'
 
-import { forwardJsonRpcLine, parseCliArgs, resolveMcpUrl } from '../bin/mcp-stdio.mjs'
+import { formatWaitOutput, forwardJsonRpcLine, parseCliArgs, resolveMcpUrl, waitTasksViaHttp } from '../bin/mcp-stdio.mjs'
 
 const MCP_STDIO_BIN = fileURLToPath(new URL('../bin/mcp-stdio.mjs', import.meta.url))
 
@@ -514,6 +515,9 @@ test('v0.6.0 Streamable HTTP MCP 传输与安全检查（POST /taskboard/mcp）+
     assert.equal(lines.length, 3)
     const byId = new Map(lines.map((item) => [item.id, item]))
     assert.equal(byId.get(1).result.serverInfo.name, 'dsh-dispatch-board')
+    assert.equal(typeof byId.get(1).result.instructions, 'string')
+    assert.ok(byId.get(1).result.instructions.includes('dispatch_worker'))
+    assert.ok(byId.get(1).result.instructions.includes('waitCommand'))
     assert.deepEqual(
       byId.get(2).result.tools.map((t) => t.name),
       [
@@ -554,6 +558,187 @@ test('v0.6.0 Streamable HTTP MCP 传输与安全检查（POST /taskboard/mcp）+
     assert.equal(errObj.id, 99)
     assert.equal(errObj.error.code, -32000)
     assert.ok(errObj.error.message.includes('DSH_TASKBOARD_MCP_URL'))
+  } finally {
+    if (server) await new Promise((r) => server.close(r))
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('v0.13.1 MCP 后台无阻塞等待子命令：parseCliArgs / 分片 waitTasksViaHttp / dispatch_worker waitCommand / 真实子进程等待', async () => {
+  // 1. CLI 参数解析：支持空格与逗号分隔任务 id、--mode、--timeout、--chunk、--json
+  const parsed = parseCliArgs([
+    'wait',
+    't-10',
+    't-11,t-12',
+    '--mode',
+    'any',
+    '--timeout=45000',
+    '--chunk',
+    '5000',
+    '--port',
+    '3099',
+    '--json',
+  ])
+  assert.equal(parsed.command, 'wait')
+  assert.deepEqual(parsed.waitIds, ['t-10', 't-11', 't-12'])
+  assert.equal(parsed.mode, 'any')
+  assert.equal(parsed.timeoutMs, 45000)
+  assert.equal(parsed.chunkMs, 5000)
+  assert.equal(parsed.json, true)
+  assert.equal(resolveMcpUrl(parsed, {}), 'http://127.0.0.1:3099/taskboard/mcp')
+
+  // 2. 分片等待：第 1 片超时继续第 2 片，直到 done:true 立即收敛
+  let fetchCalls = 0
+  let fakeClock = 1000
+  const chunkOutcome = await waitTasksViaHttp(['t-1'], 'http://127.0.0.1:3099/taskboard/mcp', {
+    timeoutMs: 1000,
+    chunkMs: 200,
+    nowFn: () => fakeClock,
+    fetchImpl: async (_url, init) => {
+      fetchCalls += 1
+      const req = JSON.parse(init.body)
+      assert.equal(req.method, 'tools/call')
+      assert.equal(req.params.name, 'wait_tasks')
+      assert.ok(req.params.arguments.timeoutMs <= 200)
+      fakeClock += 150
+      const done = fetchCalls >= 2
+      return new Response(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: req.id,
+          result: {
+            isError: false,
+            content: [{ type: 'text', text: done ? 'done' : 'timeout' }],
+            structuredContent: {
+              done,
+              timedOut: !done,
+              mode: 'all',
+              tasks: [
+                {
+                  id: 't-1',
+                  title: '分片等待测试',
+                  status: done ? 'done' : 'doing',
+                  workerRunState: done ? 'ended' : 'running',
+                  result: done ? '分片第 2 轮完成' : '',
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    },
+  })
+  assert.equal(fetchCalls, 2)
+  assert.equal(chunkOutcome.done, true)
+  assert.equal(chunkOutcome.timedOut, false)
+  const formatted = formatWaitOutput(chunkOutcome)
+  assert.ok(formatted.includes('等待完成'))
+  assert.ok(formatted.includes('## t-1 [done/ended] 分片等待测试'))
+  assert.ok(formatted.includes('分片第 2 轮完成'))
+
+  // 3. 真实 HTTP Server + dispatch_worker 返回 waitCommand + 真实子进程 `mcp-stdio.mjs wait` 异步唤醒
+  const { root, repoDir, boardFile } = makeTempGitRepo('dsh-tb-wait-cli-')
+  let server = null
+  try {
+    const { rt, liveAgents } = createMockRuntime(boardFile)
+    server = createServer((req, res) => {
+      handleHttp(rt, req, res)
+    })
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address()
+    const mcpUrl = `http://127.0.0.1:${port}/taskboard/mcp`
+
+    // 通过 HTTP 调一次 dispatch_worker，使 captureHttpPort 捕获端口并验证 waitCommand
+    const dispatchRes = await fetch(mcpUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'disp-1',
+        method: 'tools/call',
+        params: {
+          name: 'dispatch_worker',
+          arguments: {
+            title: '后台 CLI 等待实测',
+            prompt: '修个 bug',
+            cwd: repoDir,
+            isolateWorktree: false,
+          },
+        },
+      }),
+    })
+    const dispatchJson = await dispatchRes.json()
+    assert.equal(dispatchJson.result.isError, false)
+    const dispatched = dispatchJson.result.structuredContent
+    assert.equal(dispatched.taskId, 't-1')
+    assert.ok(dispatched.waitCommand.includes('bin/mcp-stdio.mjs" wait t-1 --url ' + mcpUrl))
+    assert.ok(dispatchJson.result.content[0].text.includes(dispatched.waitCommand))
+    assert.equal(buildBackgroundWaitCommand(rt, ['t-1', 't-2']), buildBackgroundWaitCommand(rt, ['t-1', 't-2', 't-1']))
+
+    // 启动真实子进程 `node bin/mcp-stdio.mjs wait t-1 --url <mcpUrl>`，120ms 后模拟 Worker 完成
+    const waitPromise = new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [MCP_STDIO_BIN, 'wait', 't-1', '--url', mcpUrl, '--timeout', '15000'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (c) => {
+        stdout += c.toString('utf8')
+      })
+      child.stderr.on('data', (c) => {
+        stderr += c.toString('utf8')
+      })
+      child.on('error', reject)
+      child.on('close', (code) => resolve({ code, stdout, stderr }))
+    })
+
+    setTimeout(() => {
+      const agent = liveAgents.get(dispatched.workerSessionId)
+      if (agent) agent.finishTurn('白屏已修复，单测全部通过。', 'completed')
+    }, 120)
+
+    const waitRes = await waitPromise
+    assert.equal(waitRes.code, 0, `wait 子进程应退出 0，stderr=${waitRes.stderr}`)
+    assert.ok(waitRes.stdout.includes('## t-1 [done/ended] 后台 CLI 等待实测'))
+    assert.ok(waitRes.stdout.includes('白屏已修复，单测全部通过。'))
+
+    // 再派一条不结束的任务，验证超时退出码为 2
+    const disp2Res = await fetch(mcpUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 'disp-2',
+        method: 'tools/call',
+        params: {
+          name: 'dispatch_worker',
+          arguments: { title: '长跑任务', prompt: '一直跑', cwd: repoDir, isolateWorktree: false },
+        },
+      }),
+    })
+    const disp2Json = await disp2Res.json()
+    assert.equal(disp2Json.result.structuredContent.taskId, 't-2')
+
+    const timeoutRes = await new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [MCP_STDIO_BIN, 'wait', 't-2', '--url', mcpUrl, '--timeout', '250', '--chunk', '150'],
+        { stdio: ['ignore', 'pipe', 'pipe'] },
+      )
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (c) => {
+        stdout += c.toString('utf8')
+      })
+      child.stderr.on('data', (c) => {
+        stderr += c.toString('utf8')
+      })
+      child.on('error', reject)
+      child.on('close', (code) => resolve({ code, stdout, stderr }))
+    })
+    assert.equal(timeoutRes.code, 2, `超时应退出码 2，stdout=${timeoutRes.stdout} stderr=${timeoutRes.stderr}`)
+    assert.ok(timeoutRes.stdout.includes('等待超时'))
   } finally {
     if (server) await new Promise((r) => server.close(r))
     rmSync(root, { recursive: true, force: true })

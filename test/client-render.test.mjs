@@ -4862,6 +4862,19 @@ test('v0.6.1 设置面板 MCP 接入配置：自动回填实时端口与路径�
   const stdioCode = textOf(nodesWithClass(tree, 'tb-mcp-code')[0])
   assert.ok(stdioCode.includes(mcpMeta.stdioBinPath))
   assert.ok(stdioCode.includes(mcpMeta.url))
+
+  // v0.13.2：提供「发给 Agent 一键配置」页签与主按钮「复制发给 Agent（MCP + 规范记忆）」
+  assert.ok(buttons(tree).some((b) => textOf(b).trim() === '复制发给 Agent（MCP + 规范记忆）'))
+  const promptTab = buttons(tree).find((b) => textOf(b).trim() === '发给 Agent 一键配置')
+  assert.ok(promptTab, '应有「发给 Agent 一键配置」页签')
+  promptTab.props.onClick()
+  tree = await rendered.instance.run()
+  const promptCode = textOf(nodesWithClass(tree, 'tb-mcp-code')[0])
+  assert.ok(promptCode.includes('"serverUrl": "http://127.0.0.1:3099/taskboard/mcp"'))
+  assert.ok(promptCode.includes('AGENTS.md'))
+  assert.ok(promptCode.includes('dispatch_worker'))
+  assert.ok(promptCode.includes('waitCommand'))
+  assert.ok(promptCode.includes('不要在主会话直接阻塞调用 `wait_tasks`'))
 })
 
 test('v0.7.0 设置面板 Worker 模型切换与卡片重试警示条：展开加载模型目录、切换调 switch-worker-model、重试中卡片展示 .tb-card-retry', async () => {

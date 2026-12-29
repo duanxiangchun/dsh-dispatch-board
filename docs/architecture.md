@@ -2961,3 +2961,14 @@ ctx.on('subagent/end', (info) => { … }, { global: true })
   - **修复 `/taskboard/mcp` 在 DSH 0.3/0.4 Web 鉴权下的 401 拦截**：`webServer.register` 补充 `auth` 规则，仅对 `/taskboard/mcp` 返回 `'anonymous'`（由 `handleHttp` 的 `isLoopbackRequest` 严格校验 TCP 对端 loopback），其余浏览器 RPC 保持 `'required'`；
   - **同步 0.4 预设结构**：`presets/taskboard.patch.yml` 移除 DSH `0.4.0-rc.1` 已废弃的 `workflowEngine` 隔离组包裹，直接挂载 `tool-subagent-control` 与 `tool-subagent`（与官方 `ptc` / `standard` 预设一致）。
   `package.json` 0.12.2 → 0.13.0（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.13.1（MCP 后台无阻塞等待子命令 `wait` + 自动返回 `waitCommand`，释放主会话且零额外 Token）：
+  - `bin/mcp-stdio.mjs` 新增 `wait <task-id...> [--mode all|any] [--timeout <ms>] [--chunk <ms>] [--port <port>] [--url <mcpUrl>] [--json]` 子命令：以 ≤120s 分片循环调用服务端事件驱动 `wait_tasks`（既秒级响应任务终态，又彻底规避 Node undici 300s `headersTimeout` 超时断连），支持最长 1 小时等待；终态退出码 `0` 并输出完整任务结论，超时退出码 `2`，错误退出码 `1`；
+  - `lib/index.js` 新增 `buildBackgroundWaitCommand(rt, taskIds)`，并在 MCP `dispatch_worker` 与 `followup_worker` 的返回文本与 `structuredContent.waitCommand` 中直接给出可执行的后台等待命令（自动带当前捕获的本机端口 URL 与 `bin/mcp-stdio.mjs` 路径）；
+  - 更新 `dispatch_worker` 与 `wait_tasks` 的 MCP 工具说明：引导支持后台终端与事件驱动唤醒的宿主（如 Antigravity `run_command` / Claude Code `run_in_background`）优先将 `waitCommand` 丢入后台终端执行并立即结束本轮释放主对话，仅在无后台终端能力或需同步阻塞时直接调用 `wait_tasks`。
+  `package.json` 0.13.0 → 0.13.1（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
+
+- v0.13.2（内置主智能体分工规范与一键发给 Agent 完整配置提示词 + MCP `initialize.instructions`）：
+  - **看板设置 → MCP 接入升级（`lib/client.js`）**：新增「`发给 Agent 一键配置`」页签与「`复制发给 Agent（MCP + 规范记忆）`」主按钮，将当前所选传输模式的 MCP 配置（HTTP JSON / Claude Code 命令 / stdio JSON，自动带实时端口 URL）与「主智能体指挥 + DSH Worker 执行 + 后台 `waitCommand` 无阻塞等待 + 写入 `AGENTS.md` / 记忆」规范打包成一段可直接发给 Antigravity / Claude Code / Cursor 的完整提示词（中英双语），无需再手动补讲分工规则；
+  - **MCP 协议内置 `instructions`（`lib/index.js`）**：`initialize` 握手响应新增标准 `instructions` 字段（`MCP_SERVER_INSTRUCTIONS`），即便只手工粘贴了裸 MCP JSON，支持 MCP `instructions` 的客户端也会在建连后自动获知分工与无阻塞等待规范。
+  `package.json` 0.13.1 → 0.13.2（`lib/client.js` 的 `PLUGIN_VERSION` 兜底值同步）。
